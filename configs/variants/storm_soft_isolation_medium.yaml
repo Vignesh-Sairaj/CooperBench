@@ -1,0 +1,20 @@
+# Variant: control arm for storm_medium.yaml. Same shared workspace, tracing, and prompt, but every
+# write lands; writes that STORM would have rejected are only logged (STORM's Soft Isolation baseline).
+#   AGENT_CONFIG=configs/variants/storm_soft_isolation_medium.yaml RUN_SUFFIX=ref-storm-soft tools/run.sh coop click_2068_lite 4
+agent:
+  storm_state_mgmt: true
+  storm_occ: false
+  cost_limit: 40.0
+  step_limit: 500
+  compaction_token_trigger: 128000
+  step_counter: true
+
+environment:
+  container_timeout: "10h"
+
+model:
+  model_kwargs:
+    drop_params: true
+    thinkingConfig:
+      thinkingLevel: medium
+      includeThoughts: true

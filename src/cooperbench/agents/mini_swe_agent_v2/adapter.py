@@ -144,6 +144,29 @@ class MiniSweAgentV2Runner:
         env_cfg = default_config.get("environment", {})
         backend = default_config.get("backend", "docker")
 
+        # Opt-in STORM shared workspace (coop only): the runner owns one container per pair and the
+        # agent runs its commands there through a tracing wrapper. See storm.py.
+        storm_session = None
+        if agent_cfg.get("storm_state_mgmt"):
+            if not is_coop:
+                agent_cfg = {**agent_cfg, "storm_state_mgmt": False}
+            elif is_team:
+                raise ValueError("storm_state_mgmt supports the coop setting only, not team")
+            else:
+                from cooperbench.agents.mini_swe_agent_v2 import storm
+
+                storm_session = storm.get_session(default_config.get("storm_session_id"))
+                if storm_session is None:
+                    raise RuntimeError(
+                        "storm_state_mgmt is on but no shared session was registered for this pair; "
+                        "STORM runs must go through the coop runner (cooperbench run --setting coop)"
+                    )
+                agent_cfg = {
+                    **agent_cfg,
+                    "system_template": storm.STORM_SYSTEM_TEMPLATE,
+                    "instance_template": storm.STORM_INSTANCE_TEMPLATE,
+                }
+
         # Create environment based on backend
         env_kwargs = {
             "image": image,
@@ -163,7 +186,9 @@ class MiniSweAgentV2Runner:
         if container_env:
             env_kwargs["env"] = container_env
 
-        if backend == "docker":
+        if storm_session is not None:
+            env = storm_session.agent_env(agent_id)
+        elif backend == "docker":
             from cooperbench.agents.mini_swe_agent_v2.environments.docker import DockerEnvironment
 
             if config and config.get("git_network"):
@@ -211,13 +236,16 @@ class MiniSweAgentV2Runner:
 
         # Always set up a git connector. Coop points it at the shared server; solo gets a
         # bare repo in its own sandbox. Both then submit by opening a PR, so there is one
-        # submission path rather than two that can drift apart.
-        git_connector = GitConnector(
-            agent_id=agent_id,
-            agents=agents or [agent_id],
-            server_url=git_server_url if (git_enabled and git_server_url) else "",
-        )
-        git_connector.setup(env)
+        # submission path rather than two that can drift apart. The STORM shared workspace is
+        # the exception: there are no branches, and the runner grades the shared tree.
+        git_connector = None
+        if storm_session is None:
+            git_connector = GitConnector(
+                agent_id=agent_id,
+                agents=agents or [agent_id],
+                server_url=git_server_url if (git_enabled and git_server_url) else "",
+            )
+            git_connector.setup(env)
 
         # Setup team CLI in the container if either of its consumers
         # (the task_list or the typed protocol verbs) is active.  Both
@@ -264,8 +292,9 @@ class MiniSweAgentV2Runner:
         try:
             from cooperbench.agents._coop.runtime import normalize_patch
 
-            raw = git_connector.submitted_patch(env)
-            patch = normalize_patch(raw)
+            if git_connector is not None:
+                raw = git_connector.submitted_patch(env)
+                patch = normalize_patch(raw)
         except Exception:
             pass
 

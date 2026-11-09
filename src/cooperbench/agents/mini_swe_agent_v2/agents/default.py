@@ -149,6 +149,21 @@ class AgentConfig(BaseModel):
     """Suppress non-blocking incoming FYI updates on the receiver side."""
     intent_presubmit_check: bool = False
     """Remind an exiting agent once if incoming Request/Proposal items remain unanswered."""
+    storm_state_mgmt: bool = False
+    """STORM-style shared workspace (coop only): both agents work in one container, every bash command
+    is traced, and writes based on an outdated view of a file are rolled back. See storm.py."""
+    storm_occ: bool = True
+    """With storm_state_mgmt: False runs the control arm (writes always land; would-be rejections are logged)."""
+    storm_bash_rollback: bool = True
+    """With storm_state_mgmt: False keeps stale writes and only warns the agent."""
+    storm_check_stale_deps: bool = True
+    """With storm_state_mgmt: also reject a write when any other file the agent read has changed since."""
+    storm_read_cap: int = 5
+    """With storm_state_mgmt: a command reading more repository files than this does not count as reading them."""
+    storm_intent_annotations: bool = False
+    """With storm_state_mgmt: ask agents to put `# <agent_id>: <intent>` comments above blocks they change."""
+    storm_reservation_timeout: float = 30.0
+    """With storm_state_mgmt: seconds a rejected agent holds a reservation on the file it was changing."""
 
 
 class DefaultAgent:
@@ -296,7 +311,7 @@ class DefaultAgent:
         Returns True if the episode should continue rather than exit.
         """
         if not self.comm:  # solo has no peer branch to compare against; left as-is
-            return False
+            return self._storm_cleanup_nudge() if self.config.storm_state_mgmt else False
 
         limits_exhausted = 0 < self.config.step_limit <= self.n_calls or 0 < self.config.cost_limit <= self.cost
         if self._comm_coord.enabled and not limits_exhausted and self._comm_coord.has_held_messages:
@@ -320,7 +335,11 @@ class DefaultAgent:
                 )
                 return True
 
-        if getattr(self, "_submit_nudges", 0) < self.MAX_SUBMIT_NUDGES and not self._opened_pr():
+        if self.config.storm_state_mgmt:
+            # Shared workspace: there is no branch or PR to publish, only scratch files to clean up.
+            if self._storm_cleanup_nudge():
+                return True
+        elif getattr(self, "_submit_nudges", 0) < self.MAX_SUBMIT_NUDGES and not self._opened_pr():
             agent = self.comm.agent_id
             dirty = (self.env.execute({"command": "git status --porcelain"}).get("output") or "").strip()
             ahead = (
@@ -373,6 +392,34 @@ class DefaultAgent:
 
         return False
 
+    def _storm_cleanup_nudge(self) -> bool:
+        """Once, list the files this agent created in the shared workspace before it finishes.
+
+        Everything in the shared tree is graded, so leftover reproduction scripts and logs end up in
+        the patch. New code files are fine; the agent decides which to keep.
+        """
+        limits_exhausted = 0 < self.config.step_limit <= self.n_calls or 0 < self.config.cost_limit <= self.cost
+        if limits_exhausted or getattr(self, "_storm_cleanup_nudged", False):
+            return False
+        created_fn = getattr(self.env, "created_files", None)
+        created = created_fn() if callable(created_fn) else []
+        if not created:
+            return False
+        self._storm_cleanup_nudged = True
+        listing = "\n".join(f"    {p}" for p in created)
+        self.add_messages(
+            self.model.format_message(
+                role="user",
+                content=(
+                    "Before you finish: you created these files in the shared workspace, and everything in it "
+                    f"is graded:\n{listing}\n\nDelete any that are scratch files (reproduction scripts, logs, "
+                    "temporary tests). Keep new source or test files your feature needs. Then run "
+                    "`echo COMPLETE_TASK_AND_SUBMIT_FINAL_OUTPUT` again."
+                ),
+            )
+        )
+        return True
+
     def _opened_pr(self) -> bool:
         """Whether this agent's PR exists on the shared remote.
 
@@ -382,6 +429,8 @@ class DefaultAgent:
         """
         if not self.comm:
             return False
+        if self.config.storm_state_mgmt:
+            return True  # shared workspace: the peer already sees every change
         r = self.env.execute({"command": f"git ls-remote --tags {GIT_REMOTE} refs/tags/pr/{self.comm.agent_id}"})
         return bool((r.get("output") or "").strip())
 
@@ -546,6 +595,8 @@ class DefaultAgent:
         more reliable for smaller models than exposing two tools.
         """
         actions = message.get("extra", {}).get("actions", [])
+        if self.config.storm_state_mgmt and hasattr(self.env, "step"):
+            self.env.step = self.n_calls  # tags the shared-workspace event log with the agent's step
         outputs = []
         for action in actions:
             tool_name = action.get("tool_name", "bash")
@@ -656,9 +707,14 @@ class DefaultAgent:
                 footers.append(comm_note)
         if self.config.step_counter and self.config.step_limit > 0:
             left = max(self.config.step_limit - self.n_calls, 0)
+            graded = (
+                "your changes stay in the shared working tree, which is graded after both of you finish."
+                if self.config.storm_state_mgmt
+                else "only work you have pushed and submitted is graded."
+            )
             footers.append(
                 f"[Step {self.n_calls} of {self.config.step_limit}: {left} left. When no steps are left you "
-                "are stopped, and only work you have pushed and submitted is graded.]"
+                f"are stopped, and {graded}]"
             )
         if not footers:
             return messages
@@ -709,6 +765,11 @@ class DefaultAgent:
         change exists to remove: telling the agent something untrue and letting it act
         on it.
         """
+        if self.config.storm_state_mgmt:
+            return (
+                "Their changes are already in the shared working tree at /workspace/repo; there is nothing "
+                "to fetch or merge. Do not revert their changes."
+            )
         if self.comm and self.comm.has_published(peer):
             return (
                 f"Their submitted patch is on branch {GIT_REMOTE}/{peer}. If your changes "

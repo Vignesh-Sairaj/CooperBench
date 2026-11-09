@@ -1,0 +1,62 @@
+{
+  "name": "click_2068_lite",
+  "description": "The 11 pallets_click_task/2068 pairs of the lite subset: features that all extend the same one-line Editor(...) call in click.edit().",
+  "parent": "lite",
+  "stats": {
+    "tasks": 1,
+    "pairs": 11,
+    "repos": 1
+  },
+  "tasks": [
+    {
+      "repo": "pallets_click_task",
+      "task_id": 2068,
+      "pairs": [
+        [
+          1,
+          4
+        ],
+        [
+          1,
+          6
+        ],
+        [
+          2,
+          8
+        ],
+        [
+          2,
+          10
+        ],
+        [
+          3,
+          12
+        ],
+        [
+          5,
+          7
+        ],
+        [
+          5,
+          11
+        ],
+        [
+          6,
+          7
+        ],
+        [
+          7,
+          9
+        ],
+        [
+          7,
+          10
+        ],
+        [
+          9,
+          11
+        ]
+      ]
+    }
+  ]
+}

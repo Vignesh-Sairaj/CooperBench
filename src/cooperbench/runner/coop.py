@@ -110,6 +110,26 @@ def execute_coop(
     results = {}
     threads = []
 
+    # Opt-in STORM shared workspace: one container for the whole pair, owned by the runner.
+    storm_session = None
+    storm_export: dict | None = None
+    storm_cfg = None
+    if agent_name == "mini_swe_agent_v2":
+        from cooperbench.agents.mini_swe_agent_v2 import storm
+
+        storm_cfg = storm.load_storm_config(agent_config)
+    if storm_cfg is not None:
+        if git_enabled:
+            raise ValueError("storm_state_mgmt replaces branches with one shared tree; do not pass --git")
+        if backend != "docker":
+            raise ValueError("storm_state_mgmt supports the docker backend only")
+        if n_agents < 2:
+            raise ValueError("storm_state_mgmt needs at least two agents")
+        if not quiet:
+            console.print("  [dim]storm[/dim] starting shared workspace...")
+        storm_session = storm.StormSession.create(get_image_name(repo_name, task_id), agents, storm_cfg)
+        storm.register_session(run_id, storm_session)
+
     def run_thread(agent_id: str, feature_id: int):
         try:
             results[agent_id] = _spawn_agent(
@@ -132,6 +152,7 @@ def execute_coop(
                 features=features,
                 dataset_dir=dataset_dir,
                 logs_dir=logs_dir,
+                storm_session_id=run_id if storm_session is not None else None,
             )
         except Exception as e:
             results[agent_id] = {
@@ -159,6 +180,23 @@ def execute_coop(
         # Cleanup git server
         if git_server:
             git_server.cleanup()
+        if storm_session is not None:
+            from cooperbench.agents.mini_swe_agent_v2 import storm
+
+            # Both agents worked in one tree: grade that single patch for both of them, which the
+            # evaluator recognises as identical submissions (no merge step).
+            try:
+                shared_patch = storm_session.extract_final_patch()
+            except Exception as e:  # noqa: BLE001 -- never lose the trajectories over this
+                console.print(f"  [yellow]storm[/yellow] could not extract the shared patch: {e}")
+                shared_patch = ""
+            for r in results.values():
+                r["patch"] = shared_patch
+            try:
+                storm_export = storm_session.export()
+            finally:
+                storm.unregister_session(run_id)
+                storm_session.close()
 
     end_time = datetime.now()
     duration = (end_time - start_time).total_seconds()
@@ -239,6 +277,10 @@ def execute_coop(
         "messages_sent": len(sent_msgs),
         "log_dir": str(log_dir),
     }
+    if storm_export is not None:
+        result_data["storm"] = storm_export["summary"]
+        with open(log_dir / "storm_events.json", "w") as f:
+            json.dump(storm_export, f, indent=2, default=str)
 
     with open(log_dir / "result.json", "w") as f:
         json.dump(result_data, f, indent=2)
@@ -273,6 +315,7 @@ def _spawn_agent(
     features: list[int] | None = None,
     dataset_dir: Path | str | None = None,
     logs_dir: Path | str | None = None,
+    storm_session_id: str | None = None,
 ) -> dict:
     """Spawn a single agent on a feature using the agent framework adapter.
 
@@ -280,6 +323,7 @@ def _spawn_agent(
         agent_config: Path to agent-specific configuration file (optional)
         dataset_dir: Root of the dataset tree.  Defaults to ``./dataset``.
         logs_dir: Root to write run logs under.  Defaults to ``./logs``.
+        storm_session_id: Shared-workspace session for this pair (STORM runs only).
     """
     root = Path(dataset_dir) if dataset_dir is not None else DEFAULT_DATASET_DIR
     task_dir = root / repo_name / f"task{task_id}"
@@ -315,6 +359,8 @@ def _spawn_agent(
                     config.update(agent_config_dict)
         else:
             raise FileNotFoundError(f"Agent config file not found: {agent_config}")
+    if storm_session_id:
+        config["storm_session_id"] = storm_session_id
 
     # Use the agent framework adapter
     runner = get_runner(agent_name)
