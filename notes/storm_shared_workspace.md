@@ -47,3 +47,4 @@ Each pair folder gets `storm_events.json` (every read, write, rollback, reservat
 - A pattern-based `sed` from an outdated view usually just fails to match, so nothing is written and nothing is rolled back; the rule matters for whole-line or whole-file rewrites.
 - When both agents' commands run at the same time and change the same file, the harness cannot always tell whose write came first; it logs `concurrent_bash_write`.
 - While a command that will be rolled back is running, the other agent's tests can briefly see its edit.
+- Under tracing, a process that stops itself (SIGSTOP) shows as `t` instead of `T` in `/proc`, so code that waits for a child to appear stopped would hang. The harness resumes such a process after about 60 s and tells the agent. Tracing cannot simply be switched off mid-command, because `strace` kills a command it started when it is interrupted.
