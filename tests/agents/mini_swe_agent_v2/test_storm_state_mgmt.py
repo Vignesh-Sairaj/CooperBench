@@ -455,10 +455,10 @@ def test_load_storm_config_only_for_storm_variants(tmp_path):
     assert settings.occ is False and settings.rollback is True
 
 
-def test_storm_prompt_renders_without_git_or_pr_instructions():
+def _render_storm_prompt(**overrides):
     from jinja2 import StrictUndefined, Template
 
-    text = Template(storm.STORM_INSTANCE_TEMPLATE, undefined=StrictUndefined).render(
+    values = dict(
         task="T",
         agent_id="agent1",
         agents=["agent1", "agent2"],
@@ -471,8 +471,32 @@ def test_storm_prompt_renders_without_git_or_pr_instructions():
         version="v",
         machine="x86_64",
     )
+    values.update(overrides)
+    return Template(storm.STORM_INSTANCE_TEMPLATE, undefined=StrictUndefined).render(**values)
+
+
+def test_storm_prompt_renders_without_git_or_pr_instructions():
+    text = _render_storm_prompt()
     assert "rolled back" in text
     assert "gh pr create" not in text
     assert "only your own work" not in text
     assert "Editor" not in text
     assert "Intent Comments" not in text
+
+
+def test_intent_annotations_appear_only_when_the_flag_is_on():
+    text = _render_storm_prompt(storm_intent_annotations=True)
+    assert "## Intent Comments" in text
+    assert "# agent1: <one-line description" in text
+    assert "preserve it unless your own task requires changing it" in text
+    # Off by default in the agent config and in the STORM variant; on only in storm_intents_medium.yaml.
+    assert AgentConfig(system_template="s", instance_template="i").storm_intent_annotations is False
+    from pathlib import Path
+
+    import yaml
+
+    root = Path(__file__).resolve().parents[3]
+    assert "storm_intent_annotations" not in (root / "configs/variants/storm_medium.yaml").read_text()
+    intents = yaml.safe_load((root / "configs/variants/storm_intents_medium.yaml").read_text())
+    assert intents["agent"]["storm_state_mgmt"] is True
+    assert intents["agent"]["storm_intent_annotations"] is True

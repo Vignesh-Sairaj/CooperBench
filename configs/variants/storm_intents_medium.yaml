@@ -1,0 +1,21 @@
+# Variant: storm_medium.yaml plus STORM's intent annotations. Agents put a one-line
+# `# <agent_id>: <intent>` comment above every block they add or change, and preserve blocks their
+# colleague annotated (STORM Section 2.3; Table 9 credits annotations with most of STORM's gain).
+#   AGENT_CONFIG=configs/variants/storm_intents_medium.yaml RUN_SUFFIX=ref-storm-intents tools/run.sh coop click_2068_lite 4
+agent:
+  storm_state_mgmt: true
+  storm_intent_annotations: true
+  cost_limit: 40.0
+  step_limit: 500
+  compaction_token_trigger: 128000
+  step_counter: true
+
+environment:
+  container_timeout: "10h"
+
+model:
+  model_kwargs:
+    drop_params: true
+    thinkingConfig:
+      thinkingLevel: medium
+      includeThoughts: true
