@@ -72,6 +72,14 @@ def test_parse_decodes_escaped_paths():
     assert parse_strace_logs([log]).reads == {"café.py"}
 
 
+def test_watchdog_flags_only_processes_stuck_in_tracing_stop():
+    previous = {"10": ["t", 5], "11": ["t", 5], "12": ["S", 3], "13": ["t", 1]}
+    current = {"10": ["t", 5], "11": ["t", 7], "12": ["t", 3], "14": ["t", 0]}
+    # 10: stopped across both samples with no CPU used -> stuck. 11 ran in between, 12 was not
+    # stopped before, 13 is gone, 14 is new.
+    assert storm.find_stuck_tracees(previous, current) == ["10"]
+
+
 # ---------------------------------------------------------------------------------------------
 # Refused git commands
 # ---------------------------------------------------------------------------------------------

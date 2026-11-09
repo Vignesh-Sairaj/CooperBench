@@ -697,12 +697,27 @@ def _sha(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
 
 
+def find_stuck_tracees(previous: dict[str, list], current: dict[str, list]) -> list[str]:
+    """Tracees that sat in tracing-stop ('t') across two samples without using any CPU.
+
+    With `--seccomp-bpf`, strace only stops a process at the file syscalls it traces and resumes it at
+    once, so a process still in 't' a watchdog interval later is in a group-stop (for example a
+    program that sent itself SIGSTOP). Under ptrace such a process shows as 't' instead of 'T', which
+    code that polls /proc for stopped children never recognises, so the command would hang.
+    """
+    return sorted(
+        pid
+        for pid, (state, cpu) in current.items()
+        if state == "t" and pid in previous and previous[pid][0] == "t" and previous[pid][1] == cpu
+    )
+
+
 # ---------------------------------------------------------------------------------------------
 # In-container helper (runs with the container's python3, outside strace)
 # ---------------------------------------------------------------------------------------------
 
 HELPER_SOURCE = r"""
-import base64, glob, hashlib, json, os, subprocess, sys
+import base64, glob, hashlib, json, os, subprocess, sys, time
 
 REPO = "/workspace/repo"
 MAX_HASH = 50_000_000
@@ -745,6 +760,20 @@ def status():
     return result
 
 
+def _tracers(prefix):
+    # PIDs of strace processes writing logs with this prefix.
+    found = []
+    for d in glob.glob("/proc/[0-9]*"):
+        try:
+            with open(d + "/cmdline", "rb") as f:
+                args = f.read().split(b"\0")
+        except OSError:
+            continue
+        if args and os.path.basename(args[0]) == b"strace" and prefix.encode() in args:
+            found.append(d.rsplit("/", 1)[1])
+    return found
+
+
 def _safe(path):
     full = os.path.realpath(os.path.join(REPO, path))
     if not (full + "/").startswith(REPO + "/") or full.startswith(REPO + "/.git/"):
@@ -755,6 +784,11 @@ def _safe(path):
 def main():
     cmd = sys.argv[1]
     if cmd == "post":
+        # strace runs daemonized (-D), so it may still be flushing its logs when the command ends.
+        for _ in range(100):
+            if not _tracers(sys.argv[2]):
+                break
+            time.sleep(0.1)
         traces = []
         for p in sorted(glob.glob(sys.argv[2] + ".*")):
             try:
@@ -784,6 +818,30 @@ def main():
             r = _git("show", "%s:%s" % (sys.argv[2], path))
             out[path] = base64.b64encode(r.stdout).decode() if r.returncode == 0 else None
         print(json.dumps(out))
+    elif cmd == "tracees":
+        # Processes traced by the strace whose log prefix is argv[2]: pid -> [state, cpu ticks].
+        tracers = _tracers(sys.argv[2])
+        tracees = {}
+        for d in glob.glob("/proc/[0-9]*"):
+            try:
+                with open(d + "/status") as f:
+                    proc_status = dict(line.split(":", 1) for line in f if ":" in line)
+                if proc_status.get("TracerPid", "").strip() not in tracers:
+                    continue
+                with open(d + "/stat") as f:
+                    fields = f.read().rsplit(")", 1)[1].split()
+                tracees[d.rsplit("/", 1)[1]] = [fields[0], int(fields[11]) + int(fields[12])]
+            except (OSError, ValueError, IndexError):
+                continue
+        print(json.dumps({"tracers": tracers, "tracees": tracees}))
+    elif cmd == "cont":
+        import signal
+        for pid in sys.argv[2:]:
+            try:
+                os.kill(int(pid), signal.SIGCONT)
+            except (OSError, ValueError):
+                pass
+        print(json.dumps({"ok": True}))
     elif cmd == "write":
         errors = {}
         for path, data in json.load(sys.stdin).items():
@@ -855,6 +913,9 @@ def load_storm_config(agent_config: str | None) -> dict[str, Any] | None:
 
 class StormSession:
     """The shared container, the tracer, and the state manager for one task pair."""
+
+    WATCHDOG_INTERVAL = 30.0
+    """Seconds between checks for processes stuck in a stop under tracing."""
 
     def __init__(self, env: Any, agents: list[str], settings: StormSettings):
         self.env = env
@@ -989,8 +1050,15 @@ class StormSession:
             f"-o {prefix} -- bash -c {shlex.quote(command)}"
         )
         token = self.manager.begin(agent_id, step=step)
+        done = threading.Event()
+        resumed: list[str] = []
+        watchdog = threading.Thread(target=self._watch_trace, args=(prefix, done, agent_id, step, resumed), daemon=True)
+        watchdog.start()
         try:
-            output = self._exec_as(agent_id, wrapped, cwd=cwd or REPO, timeout=timeout)
+            try:
+                output = self._exec_as(agent_id, wrapped, cwd=cwd or REPO, timeout=timeout)
+            finally:
+                done.set()
             try:
                 post = self._helper("post", prefix)
                 trace = parse_strace_logs(post.get("traces", []))
@@ -1003,11 +1071,42 @@ class StormSession:
         except BaseException:
             self.manager.abort(token)
             raise
+        if resumed:
+            note = (
+                "\n\n[Shared workspace] A process of this command stopped itself (SIGSTOP) and was resumed by "
+                f"the harness after about {2 * self.WATCHDOG_INTERVAL:.0f} s. The harness traces commands, and "
+                "a traced process that is stopped shows as 't' in /proc instead of 'T', so code that waits "
+                "for a child to appear stopped never sees it. This is an artifact of the harness, not of "
+                "your code." + note
+            )
         if note:
             output["output"] = (output.get("output") or "") + note
         _check_finished(output, original=output.get("_raw_output", ""))
         output.pop("_raw_output", None)
         return output
+
+    def _watch_trace(self, prefix: str, done: threading.Event, agent_id: str, step: int, resumed: list[str]) -> None:
+        """Resume a process of this command that is stuck in a stop (see find_stuck_tracees).
+
+        Detaching strace is not an option: strace kills a command it started when it is interrupted.
+        A process that stopped itself is therefore sent SIGCONT after about two watchdog intervals,
+        and the agent is told, because under tracing such a process never shows as stopped ('T').
+        """
+        previous: dict[str, list] = {}
+        while not done.wait(self.WATCHDOG_INTERVAL):
+            try:
+                current = self._helper("tracees", prefix, timeout=60).get("tracees", {})
+                stuck = find_stuck_tracees(previous, current)
+                if stuck:
+                    self._helper("cont", *stuck, timeout=60)
+                    resumed.extend(stuck)
+                    if self.manager is not None:
+                        with self.manager._lock:
+                            self.manager._log("resumed_stopped_process", agent_id, step=step, pids=stuck)
+                    current = {}
+            except Exception:  # noqa: BLE001 -- the watchdog must never break the command
+                current = {}
+            previous = current
 
     def _helper_status_or_empty(self) -> dict[str, str | None]:
         try:
