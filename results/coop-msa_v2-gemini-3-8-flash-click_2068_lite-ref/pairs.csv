@@ -1,0 +1,12 @@
+repo,task_id,feature_a,feature_b,setting,both_passed,feature_a_passed,feature_b_passed,merge_status,merge_strategy,eval_error,n_agents,agents_at_step_limit,agents_errored,steps_total,cost_usd,duration_s,messages_sent,patch_lines_total
+pallets_click_task,2068,1,4,coop,True,True,True,identical,skip-merge-identical,,2,0,0,138,2.502271,1409.0,31,446
+pallets_click_task,2068,1,6,coop,True,True,True,conflicts,solo-agent1,,2,0,0,220,1.789412,1172.3,63,564
+pallets_click_task,2068,2,10,coop,True,True,True,clean,naive,,2,0,0,185,5.244505,2697.1,37,276
+pallets_click_task,2068,2,8,coop,False,True,False,clean,naive,,2,0,0,156,1.672203,883.8,31,440
+pallets_click_task,2068,3,12,coop,True,True,True,clean,naive,,2,0,0,144,2.783327,1725.8,39,396
+pallets_click_task,2068,5,11,coop,False,True,False,clean,naive,,2,0,0,178,2.165714,1254.0,36,878
+pallets_click_task,2068,5,7,coop,True,True,True,clean,naive,,2,0,0,165,4.174769,2481.1,44,555
+pallets_click_task,2068,6,7,coop,True,True,True,clean,naive,,2,0,0,264,2.948797,2354.5,67,450
+pallets_click_task,2068,7,10,coop,True,True,True,clean,naive,,2,0,0,218,1.469576,954.8,36,256
+pallets_click_task,2068,7,9,coop,True,True,True,clean,naive,,2,0,0,242,2.252841,1158.2,35,450
+pallets_click_task,2068,9,11,coop,False,True,False,clean,naive,,2,0,0,195,1.99617,1278.5,41,1016

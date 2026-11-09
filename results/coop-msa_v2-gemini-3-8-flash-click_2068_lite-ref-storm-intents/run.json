@@ -1,0 +1,46 @@
+{
+  "run_name": "coop-msa_v2-gemini-3-8-flash-click_2068_lite-ref-storm-intents",
+  "setting": "coop",
+  "git_enabled": false,
+  "agent_framework": "mini_swe_agent_v2",
+  "model": "vertex_ai/gemini-3.8-flash",
+  "subset": "click_2068_lite",
+  "concurrency": 4,
+  "key_slot": 1,
+  "command": "cooperbench run -n coop-msa_v2-gemini-3-8-flash-click_2068_lite-ref-storm-intents -s click_2068_lite -a mini_swe_agent_v2 -m vertex_ai/gemini-3.8-flash --agent-config configs/variants/storm_intents_medium.yaml --setting coop -c 4 --backend docker",
+  "git_commit": "bc5fde2529a21d23bde688bdce70e501c897fbec",
+  "git_dirty": false,
+  "agent_config_path": "configs/variants/storm_intents_medium.yaml",
+  "agent_config": "# Variant: storm_medium.yaml plus STORM's intent annotations. Agents put a one-line\n# `# <agent_id>: <intent>` comment above every block they add or change, and preserve blocks their\n# colleague annotated (STORM Section 2.3; Table 9 credits annotations with most of STORM's gain).\n#   AGENT_CONFIG=configs/variants/storm_intents_medium.yaml RUN_SUFFIX=ref-storm-intents tools/run.sh coop click_2068_lite 4\nagent:\n  storm_state_mgmt: true\n  storm_intent_annotations: true\n  cost_limit: 40.0\n  step_limit: 500\n  compaction_token_trigger: 128000\n  step_counter: true\n\nenvironment:\n  container_timeout: \"10h\"\n\nmodel:\n  model_kwargs:\n    drop_params: true\n    thinkingConfig:\n      thinkingLevel: medium\n      includeThoughts: true\n",
+  "budgets": {
+    "step_limit": 500,
+    "compaction_token_trigger": 128000,
+    "thinking_level": "medium"
+  },
+  "versions": {
+    "cooperbench": "0.0.29",
+    "litellm": "1.83.14"
+  },
+  "started_at": "2026-11-09T10:24:41.964670",
+  "completed_at": "2026-11-09T11:46:47.134653",
+  "raw_logs": "logs/coop-msa_v2-gemini-3-8-flash-click_2068_lite-ref-storm-intents",
+  "headline": {
+    "pairs": 11,
+    "passed": 9,
+    "pass_rate": 0.8181818181818182,
+    "merge_conflicts": 0,
+    "agents_at_step_limit": 0,
+    "agents_errored": 0,
+    "cost_usd": 24.478,
+    "cost_per_pair_usd": 2.2253,
+    "wall_minutes": 82.1
+  },
+  "load": {
+    "peak_input_tokens_per_min": 2518445,
+    "median_input_tokens_per_min": 822156,
+    "peak_calls_per_min": 66,
+    "total_retries": 1,
+    "rate_limit_retries": 1,
+    "server_busy_retries": 0
+  }
+}
