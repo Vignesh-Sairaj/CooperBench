@@ -1,0 +1,46 @@
+{
+  "run_name": "coop-msa_v2-gemini-3-8-flash-core-ref-storm",
+  "setting": "coop",
+  "git_enabled": false,
+  "agent_framework": "mini_swe_agent_v2",
+  "model": "vertex_ai/gemini-3.8-flash",
+  "subset": "core",
+  "concurrency": 4,
+  "key_slot": 2,
+  "command": "cooperbench run -n coop-msa_v2-gemini-3-8-flash-core-ref-storm -s core -a mini_swe_agent_v2 -m vertex_ai/gemini-3.8-flash --agent-config configs/variants/storm_medium.yaml --setting coop -c 4 --backend docker",
+  "git_commit": "56cfd6aefc375c262bf853e782012819e52baed5",
+  "git_dirty": false,
+  "agent_config_path": "configs/variants/storm_medium.yaml",
+  "agent_config": "# Variant: STORM-style shared workspace (configs/reference/medium.yaml plus storm_state_mgmt).\n# Both agents of a pair work in one container; every bash command is traced, and writes based on an\n# outdated view of a file are rolled back (STORM, arXiv:2605.20563). See\n# src/cooperbench/agents/mini_swe_agent_v2/storm.py. Run without --git:\n#   AGENT_CONFIG=configs/variants/storm_medium.yaml RUN_SUFFIX=ref-storm tools/run.sh coop click_2068_lite 4\nagent:\n  storm_state_mgmt: true\n  cost_limit: 40.0\n  step_limit: 500\n  compaction_token_trigger: 128000\n  step_counter: true\n\nenvironment:\n  container_timeout: \"10h\"\n\nmodel:\n  model_kwargs:\n    drop_params: true\n    thinkingConfig:\n      thinkingLevel: medium\n      includeThoughts: true\n",
+  "budgets": {
+    "step_limit": 500,
+    "compaction_token_trigger": 128000,
+    "thinking_level": "medium"
+  },
+  "versions": {
+    "cooperbench": "0.0.29",
+    "litellm": "1.83.14"
+  },
+  "started_at": "2026-11-08T23:25:17.499174",
+  "completed_at": "2026-11-09T02:40:41.043345",
+  "raw_logs": "logs/coop-msa_v2-gemini-3-8-flash-core-ref-storm",
+  "headline": {
+    "pairs": 10,
+    "passed": 6,
+    "pass_rate": 0.6,
+    "merge_conflicts": 0,
+    "agents_at_step_limit": 0,
+    "agents_errored": 0,
+    "cost_usd": 19.8242,
+    "cost_per_pair_usd": 1.9824,
+    "wall_minutes": 195.4
+  },
+  "load": {
+    "peak_input_tokens_per_min": 2724188,
+    "median_input_tokens_per_min": 743960,
+    "peak_calls_per_min": 43,
+    "total_retries": 0,
+    "rate_limit_retries": 0,
+    "server_busy_retries": 0
+  }
+}

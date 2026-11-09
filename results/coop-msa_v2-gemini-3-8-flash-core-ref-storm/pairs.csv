@@ -1,0 +1,11 @@
+repo,task_id,feature_a,feature_b,setting,both_passed,feature_a_passed,feature_b_passed,merge_status,merge_strategy,eval_error,n_agents,agents_at_step_limit,agents_errored,steps_total,cost_usd,duration_s,messages_sent,patch_lines_total
+dottxt_ai_outlines_task,1655,1,3,coop,True,True,True,identical,skip-merge-identical,,2,0,0,103,1.765437,1274.7,32,320
+dspy_task,8563,1,4,coop,False,False,True,identical,skip-merge-identical,,2,0,0,107,1.400183,11674.5,25,858
+go_chi_task,27,3,4,coop,False,False,True,identical,skip-merge-identical,,2,0,0,117,2.007896,1420.6,30,1178
+llama_index_task,17244,5,6,coop,True,True,True,identical,skip-merge-identical,,2,0,0,120,3.454764,1903.2,31,282
+openai_tiktoken_task,0,4,8,coop,True,True,True,identical,skip-merge-identical,,2,0,0,106,1.240247,802.9,31,614
+pallets_click_task,2800,1,4,coop,False,True,False,identical,skip-merge-identical,,2,0,0,167,1.975076,1031.5,26,824
+pallets_jinja_task,1559,5,8,coop,True,True,True,identical,skip-merge-identical,,2,0,0,150,2.533601,1423.1,38,1736
+pallets_jinja_task,1621,6,10,coop,True,True,True,identical,skip-merge-identical,,2,0,0,84,1.35588,796.4,24,1642
+react_hook_form_task,153,2,6,coop,False,True,False,identical,skip-merge-identical,,2,0,0,151,2.002907,1179.1,23,900
+typst_task,6554,2,6,coop,True,True,True,identical,skip-merge-identical,,2,0,0,87,2.088177,1706.3,19,334

@@ -1,0 +1,12 @@
+repo,task_id,feature_a,feature_b,setting,both_passed,feature_a_passed,feature_b_passed,merge_status,merge_strategy,eval_error,n_agents,agents_at_step_limit,agents_errored,steps_total,cost_usd,duration_s,messages_sent,patch_lines_total
+pallets_click_task,2068,1,4,coop,True,True,True,identical,skip-merge-identical,,2,0,0,95,0.626265,552.1,32,768
+pallets_click_task,2068,1,6,coop,True,True,True,identical,skip-merge-identical,,2,0,0,129,1.029274,746.4,47,830
+pallets_click_task,2068,2,10,coop,False,True,False,identical,skip-merge-identical,,2,0,0,144,1.565926,2098.7,56,528
+pallets_click_task,2068,2,8,coop,False,True,False,identical,skip-merge-identical,,2,0,0,201,3.586852,3653.6,51,634
+pallets_click_task,2068,3,12,coop,True,True,True,identical,skip-merge-identical,,2,0,0,135,0.66458,510.7,30,804
+pallets_click_task,2068,5,11,coop,True,True,True,identical,skip-merge-identical,,2,0,0,180,3.822825,2413.9,45,1610
+pallets_click_task,2068,5,7,coop,True,True,True,identical,skip-merge-identical,,2,0,0,154,3.272611,1735.0,31,880
+pallets_click_task,2068,6,7,coop,True,True,True,identical,skip-merge-identical,,2,0,0,110,1.270978,939.2,25,762
+pallets_click_task,2068,7,10,coop,True,True,True,identical,skip-merge-identical,,2,0,0,107,2.418664,1414.8,28,374
+pallets_click_task,2068,7,9,coop,True,True,True,identical,skip-merge-identical,,2,0,0,100,1.434365,960.9,16,1110
+pallets_click_task,2068,9,11,coop,True,True,True,identical,skip-merge-identical,,2,0,0,167,1.654169,1261.2,36,1370
