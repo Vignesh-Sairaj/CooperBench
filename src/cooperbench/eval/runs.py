@@ -112,10 +112,10 @@ def _discover_runs_in_dir(
                 if not feature_dir.is_dir():
                     continue
 
-                # Parse feature string: f1_f2 or f1_f5
+                # Parse feature string: f1_f2 or f1_f2_f3_f4
                 parts = feature_dir.name.split("_")
                 try:
-                    features = [int(p[1:]) for p in parts if p.startswith("f")]
+                    features = sorted(int(p[1:]) for p in parts if p.startswith("f"))
                 except ValueError:
                     continue
 
@@ -129,7 +129,8 @@ def _discover_runs_in_dir(
                 # Filter by specific pairs if subset specifies them
                 if subset_data and task_key in subset_data["pairs"]:
                     pair_tuple = tuple(sorted(features))
-                    if pair_tuple not in subset_data["pairs"][task_key]:
+                    subset_tuples = {tuple(sorted(p)) for p in subset_data["pairs"][task_key]}
+                    if pair_tuple not in subset_tuples:
                         continue
 
                 result_file = feature_dir / "result.json"

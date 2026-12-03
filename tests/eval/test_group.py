@@ -220,3 +220,47 @@ def test_solo_group_needs_all_four(world):
         REPO_NAME, TASK_ID, FEATURES, four_patch, dataset_dir=world["dataset"], sandbox=LocalSandbox(world["sb"].root)
     )
     assert r["all_passed"] and r["both_passed"]
+
+
+@pytest.mark.parametrize(
+    ("conflict_idx", "expected_at", "expected_pair"),
+    [
+        (1, 2, [2, 5]),
+        (2, 3, [2, 7]),
+    ],
+)
+def test_conflict_at_earlier_agent(world, conflict_idx, expected_at, expected_pair):
+    edit = lambda text: {"shared.txt": "line 1\n" + text + "".join(f"line {i}\n" for i in range(3, 11))}  # noqa: E731
+    patches = [world["make_patch"](world["feature"](f)) for f in FEATURES]
+    patches[0] = world["make_patch"]({**world["feature"](FEATURES[0]), **edit("agent1 version\n")})
+    patches[conflict_idx] = world["make_patch"]({**world["feature"](FEATURES[conflict_idx]), **edit("peer version\n")})
+    r = _merged(world, patches)
+    assert r["merge"]["status"] == "conflicts"
+    assert r["merge"]["conflict_at_agent"] == expected_at
+    assert r["merge"]["conflict_pairs"] == [expected_pair]
+    assert not r["all_passed"]
+
+
+def test_apply_failure_plus_conflict_preserves_conflict_diagnostics(world):
+    edit = lambda text: {"shared.txt": "line 1\n" + text + "".join(f"line {i}\n" for i in range(3, 11))}  # noqa: E731
+    patches = [world["make_patch"](world["feature"](f)) for f in FEATURES]
+    patches[1] = "diff --git a/nope.txt b/nope.txt\n--- a/nope.txt\n+++ b/nope.txt\n@@ -1 +1 @@\n-x\n+y\n"
+    patches[2] = world["make_patch"]({**world["feature"](7), **edit("agent3 version\n")})
+    patches[3] = world["make_patch"]({**world["feature"](9), **edit("agent4 version\n")})
+    r = _merged(world, patches)
+    assert r["apply_status"]["agent2"] == "failed"
+    assert r["merge"]["status"] == "conflicts"
+    assert r["merge"]["conflict_at_agent"] == 4
+    assert r["merge"]["conflict_pairs"] == [[7, 9]]
+    assert not r["all_passed"]
+
+
+def test_conflict_fallback_rejects_partial_agent1_pass(world):
+    partial = {k: v for f in FEATURES[:2] for k, v in world["feature"](f).items()}
+    lead = world["make_patch"]({**partial, "shared.txt": "lead\n"})
+    other = world["make_patch"]({**world["feature"](5), "shared.txt": "other\n"})
+    r = _merged(world, [lead, other, "", ""])
+    assert r["merge"]["status"] == "conflicts"
+    assert r["merge"]["strategy"] == "naive"
+    assert r["n_passed"] == 0
+    assert not r["all_passed"] and not r["both_passed"]

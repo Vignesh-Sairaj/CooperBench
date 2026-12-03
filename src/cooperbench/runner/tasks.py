@@ -33,9 +33,9 @@ def load_subset(subset_name: str, dataset_dir: Path | str | None = None) -> dict
     for t in data["tasks"]:
         key = (t["repo"], t["task_id"])
         tasks.add(key)
-        # If pairs are specified, store them
+        # If pairs are specified, store them in canonical sorted feature order
         if "pairs" in t:
-            pairs[key] = [tuple(p) for p in t["pairs"]]
+            pairs[key] = [tuple(sorted(p)) for p in t["pairs"]]
 
     return {"tasks": tasks, "pairs": pairs}
 

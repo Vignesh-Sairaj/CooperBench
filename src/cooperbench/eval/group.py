@@ -89,10 +89,11 @@ def test_merged_group(
             return _group_result("coop", repo_name, task_id, feature_ids, results, merge, apply_status)
 
         merge_result = _merge_group(sb, base_sha, n)
-        if "failed" in apply_status.values():
-            merge_status = "missing_input"
-        elif merge_result["conflict_at"] is not None:
+        has_conflict = merge_result["conflict_at"] is not None
+        if has_conflict:
             merge_status = "conflicts"
+        elif "failed" in apply_status.values():
+            merge_status = "missing_input"
         else:
             merge_status = "clean"
 
@@ -101,7 +102,7 @@ def test_merged_group(
         if merge_status == "clean":
             results = [_run_tests(sb, f"tests{i + 1}.patch", "merged.patch", base_sha) for i in range(n)]
         else:
-            if merge_status == "conflicts":
+            if has_conflict:
                 conflict_pairs = [[feature_ids[a], feature_ids[b]] for a, b in _pairwise_conflicts(sb, n)]
             results = [_not_run() for _ in range(n)]
             # Lead-alone fallback, as in the pair grader: agent1's patch must pass every suite.

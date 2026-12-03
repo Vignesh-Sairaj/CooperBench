@@ -8,7 +8,7 @@ from pathlib import Path
 from rich.progress import BarColumn, Progress, SpinnerColumn, TaskProgressColumn, TextColumn
 from rich.table import Table
 
-from cooperbench.eval.group import is_group_run, test_merged_group, test_solo_group
+from cooperbench.eval.group import _group_error_result, is_group_run, test_merged_group, test_solo_group
 from cooperbench.eval.runs import discover_runs
 from cooperbench.eval.sandbox import _sanitize_patch, test_merged, test_solo
 from cooperbench.runner.tasks import DEFAULT_DATASET_DIR, DEFAULT_LOGS_DIR
@@ -97,14 +97,15 @@ def evaluate(
     console.print(f"[dim]backend:[/dim] {backend}")
     console.print()
 
+    if backend in ("gcp", "gcp_batch") and any(is_group_run(r["features"]) for r in runs):
+        console.print(
+            "[yellow]warning:[/yellow] 3- and 4-agent group runs are graded with --backend docker or modal only; "
+            "GCP batch grading supports pairs only."
+        )
+        return
+
     # For GCP with multiple runs, use batch mode for efficiency
     if backend in ("gcp", "gcp_batch") and len(runs) > 1:
-        if any(is_group_run(r["features"]) for r in runs):
-            console.print(
-                "[yellow]warning:[/yellow] 3- and 4-agent group runs are graded with --backend docker or modal only; "
-                "GCP batch grading supports pairs only."
-            )
-            return
         passed, failed, errors, skipped, results = _run_gcp_batch(runs, concurrency, force, dataset_dir=dataset_dir)
     else:
         # Docker/Modal: run interactively
@@ -414,6 +415,16 @@ def _evaluate_group(run_info: dict, backend: str = "docker", dataset_dir: str | 
     """Evaluate a 3- or 4-agent group run (coop) or a solo run on the same features."""
     log_dir = Path(run_info["log_dir"])
     features = run_info["features"]
+    if backend in ("gcp", "gcp_batch"):
+        result = _group_error_result(
+            run_info["setting"],
+            features,
+            "3- and 4-agent group runs are graded with --backend docker or modal only; "
+            "GCP batch grading supports pairs only.",
+        )
+        result["repo"] = run_info["repo"]
+        result["task_id"] = run_info["task_id"]
+        return result
     if run_info["setting"] == "solo":
         patch_file = log_dir / "solo.patch"
         result = test_solo_group(
