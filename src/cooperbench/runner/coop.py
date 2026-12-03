@@ -11,6 +11,11 @@ import modal
 import yaml
 
 from cooperbench.agents import get_runner
+from cooperbench.agents.mini_swe_agent_v2.agents.shared_log import (
+    parse_shared_log_events,
+    prepare_shared_log_dirs,
+    read_shared_log_agent_settings,
+)
 from cooperbench.agents.mini_swe_agent_v2.connectors import create_git_server
 from cooperbench.config import ConfigManager
 from cooperbench.runner.tasks import DEFAULT_DATASET_DIR, DEFAULT_LOGS_DIR
@@ -81,6 +86,17 @@ def execute_coop(
             return {"skipped": True, **prev_result}
 
     namespaced_redis = f"{redis_url}#run:{run_id}"
+    shared_log_agent_cfg = read_shared_log_agent_settings(agent_config)
+    shared_log_enabled = bool(shared_log_agent_cfg.get("shared_log", False)) and n_agents > 1
+    shared_log_path_in_container = str(shared_log_agent_cfg.get("shared_log_path", "/shared/comms.log"))
+
+    storm_cfg = None
+    if agent_name == "mini_swe_agent_v2":
+        from cooperbench.agents.mini_swe_agent_v2 import storm
+
+        storm_cfg = storm.load_storm_config(agent_config)
+        if storm_cfg is not None and shared_log_enabled:
+            raise ValueError("shared_log and storm_state_mgmt cannot both be enabled")
 
     # Create git server if enabled
     # Note: openhands_sdk manages its own git server internally, so we skip creation here
@@ -113,12 +129,9 @@ def execute_coop(
     # Opt-in STORM shared workspace: one container for the whole pair, owned by the runner.
     storm_session = None
     storm_export: dict | None = None
-    storm_cfg = None
-    if agent_name == "mini_swe_agent_v2":
+    if storm_cfg is not None:
         from cooperbench.agents.mini_swe_agent_v2 import storm
 
-        storm_cfg = storm.load_storm_config(agent_config)
-    if storm_cfg is not None:
         if git_enabled:
             raise ValueError("storm_state_mgmt replaces branches with one shared tree; do not pass --git")
         if backend != "docker":
@@ -130,6 +143,10 @@ def execute_coop(
         storm_session = storm.StormSession.create(get_image_name(repo_name, task_id), agents, storm_cfg)
         storm.register_session(run_id, storm_session)
 
+    shared_log_paths = (
+        prepare_shared_log_dirs(log_dir, shared_log_path=shared_log_path_in_container) if shared_log_enabled else None
+    )
+
     def run_thread(agent_id: str, feature_id: int):
         try:
             results[agent_id] = _spawn_agent(
@@ -140,11 +157,11 @@ def execute_coop(
                 model_name=model_name,
                 agent_id=agent_id,
                 agents=agents,
-                redis_url=namespaced_redis if messaging_enabled and n_agents > 1 else None,
+                redis_url=namespaced_redis if messaging_enabled and not shared_log_enabled and n_agents > 1 else None,
                 git_server_url=git_server_url,
                 git_enabled=git_enabled,
                 git_network=git_network,
-                messaging_enabled=messaging_enabled,
+                messaging_enabled=messaging_enabled and not shared_log_enabled,
                 quiet=quiet,
                 backend=backend,
                 agent_config=agent_config,
@@ -153,6 +170,7 @@ def execute_coop(
                 dataset_dir=dataset_dir,
                 logs_dir=logs_dir,
                 storm_session_id=run_id if storm_session is not None else None,
+                shared_log_dir=str(shared_log_paths.root) if shared_log_paths else None,
             )
         except Exception as e:
             results[agent_id] = {
@@ -213,6 +231,13 @@ def execute_coop(
     # Sort by timestamp and dedupe (keep only sent messages, not received).
     # See ``_message_timestamp_key`` for why coercion is needed.
     sent_msgs = [m for m in conversation if not m.get("received")]
+    if shared_log_paths is not None:
+        sent_msgs.extend(
+            parse_shared_log_events(
+                shared_log_paths.root,
+                log_filename=shared_log_paths.log_file.name,
+            )
+        )
     sent_msgs.sort(key=_message_timestamp_key)
 
     # Save conversation
@@ -316,6 +341,7 @@ def _spawn_agent(
     dataset_dir: Path | str | None = None,
     logs_dir: Path | str | None = None,
     storm_session_id: str | None = None,
+    shared_log_dir: str | None = None,
 ) -> dict:
     """Spawn a single agent on a feature using the agent framework adapter.
 
@@ -350,6 +376,8 @@ def _spawn_agent(
     config = {"backend": backend, "run_id": redis_url.split("#run:")[1] if redis_url and "#run:" in redis_url else None}
     if git_network:
         config["git_network"] = git_network
+    if shared_log_dir:
+        config["shared_log_dir"] = shared_log_dir
     if agent_config:
         config_path = Path(agent_config)
         if config_path.exists():

@@ -1,0 +1,20 @@
+# Variant config based on configs/reference/medium.yaml (500 steps, 128K compaction, medium thinking).
+# Replaces Redis send_message with a mounted append-only shared log (/shared/comms.log) tagged with speech-act intents.
+# Pass via: AGENT_CONFIG=configs/variants/shared_log_intents_medium.yaml RUN_SUFFIX=ref-shared-log-intents tools/run.sh coop flash 4 --git
+agent:
+  cost_limit: 40.0
+  step_limit: 500
+  compaction_token_trigger: 128000
+  step_counter: true
+  shared_log: true
+  shared_log_taxonomy: intents
+
+environment:
+  container_timeout: "10h"
+
+model:
+  model_kwargs:
+    drop_params: true
+    thinkingConfig:
+      thinkingLevel: medium
+      includeThoughts: true

@@ -1,0 +1,20 @@
+# Variant config based on configs/reference/medium.yaml (500 steps, 128K compaction, medium thinking).
+# Enables upfront task announcement and permits collaborative shared utilities and agreed shared-line edits.
+# Pass via: AGENT_CONFIG=configs/variants/collab_prompt_medium.yaml RUN_SUFFIX=ref-collab-prompt tools/run.sh coop flash 4 --git
+agent:
+  cost_limit: 40.0
+  step_limit: 500
+  compaction_token_trigger: 128000
+  step_counter: true
+  announce_task_prompt: true
+  allow_shared_code_prompt: true
+
+environment:
+  container_timeout: "10h"
+
+model:
+  model_kwargs:
+    drop_params: true
+    thinkingConfig:
+      thinkingLevel: medium
+      includeThoughts: true

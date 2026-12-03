@@ -11,6 +11,12 @@ import yaml
 
 from cooperbench.agents import AgentResult
 from cooperbench.agents.mini_swe_agent_v2.agents.default import DefaultAgent
+from cooperbench.agents.mini_swe_agent_v2.agents.shared_log import (
+    CONTAINER_META_DIR,
+    CONTAINER_POST_LOG_PATH,
+    allowed_tags_for_taxonomy,
+    render_post_log_script,
+)
 from cooperbench.agents.mini_swe_agent_v2.config import get_config_path
 from cooperbench.agents.mini_swe_agent_v2.connectors import GitConnector
 from cooperbench.agents.mini_swe_agent_v2.connectors.messaging import MessagingConnector
@@ -25,6 +31,18 @@ from cooperbench.team_harness import (
 )
 
 logger = logging.getLogger(__name__)
+
+
+def _install_shared_log_cli_in_container(env) -> None:
+    """Install the pure-bash ``post_log`` helper at ``/usr/local/bin/post_log``."""
+    from cooperbench.agents._coop.runtime import write_file_in_container
+
+    write_res = write_file_in_container(env, CONTAINER_POST_LOG_PATH, render_post_log_script())
+    if write_res.get("returncode", 0) != 0:
+        raise RuntimeError(f"Failed to write {CONTAINER_POST_LOG_PATH}: {write_res.get('output', '')}")
+    chmod_res = env.execute({"command": f"chmod 755 {CONTAINER_POST_LOG_PATH}"})
+    if chmod_res.get("returncode", 0) != 0:
+        raise RuntimeError(f"Failed to chmod {CONTAINER_POST_LOG_PATH}: {chmod_res.get('output', '')}")
 
 
 def _install_team_cli_in_container(env) -> None:
@@ -144,6 +162,16 @@ class MiniSweAgentV2Runner:
         env_cfg = default_config.get("environment", {})
         backend = default_config.get("backend", "docker")
 
+        shared_log_enabled = bool(agent_cfg.get("shared_log")) and is_coop
+        shared_log_taxonomy = str(agent_cfg.get("shared_log_taxonomy", "intents"))
+        shared_log_path = str(agent_cfg.get("shared_log_path", "/shared/comms.log"))
+        if shared_log_enabled:
+            allowed_tags_for_taxonomy(shared_log_taxonomy)
+            if agent_cfg.get("storm_state_mgmt"):
+                raise ValueError("shared_log and storm_state_mgmt cannot both be enabled")
+            if backend != "docker":
+                raise RuntimeError(f"shared_log supports docker backend only, got {backend!r}")
+
         # Opt-in STORM shared workspace (coop only): the runner owns one container per pair and the
         # agent runs its commands there through a tracing wrapper. See storm.py.
         storm_session = None
@@ -183,6 +211,15 @@ class MiniSweAgentV2Runner:
         # needing the agent to remember to set them.
         if team_session is not None:
             container_env.update(team_session.env_for(agent_id))
+        if shared_log_enabled:
+            container_env.update(
+                {
+                    "CB_AGENT_ID": agent_id,
+                    "CB_SHARED_LOG_PATH": shared_log_path,
+                    "CB_SHARED_LOG_TAXONOMY": shared_log_taxonomy,
+                    "CB_SHARED_LOG_META_DIR": CONTAINER_META_DIR,
+                }
+            )
         if container_env:
             env_kwargs["env"] = container_env
 
@@ -203,6 +240,22 @@ class MiniSweAgentV2Runner:
                     run_args.append("--add-host=host.docker.internal:host-gateway")
                 run_args.extend(team_session.scratchpad_mount_args())
                 env_kwargs["run_args"] = run_args
+            if shared_log_enabled:
+                shared_log_dir_raw = str((config or {}).get("shared_log_dir") or "").strip()
+                if not shared_log_dir_raw:
+                    raise RuntimeError("shared_log requires shared_log_dir in config")
+                shared_log_dir = Path(shared_log_dir_raw)
+                shared_mount_dir = str(Path(shared_log_path).parent)
+                run_args = list(env_kwargs.get("run_args") or ["--rm"])
+                run_args.extend(
+                    [
+                        "-v",
+                        f"{shared_log_dir / 'public'}:{shared_mount_dir}:rw",
+                        "-v",
+                        f"{shared_log_dir / 'meta'}:{CONTAINER_META_DIR}:rw",
+                    ]
+                )
+                env_kwargs["run_args"] = run_args
             env = DockerEnvironment(**env_kwargs)
         else:
             from cooperbench.agents.mini_swe_agent_v2.environments.modal import ModalEnvironment
@@ -211,7 +264,7 @@ class MiniSweAgentV2Runner:
 
         # Setup messaging connector if enabled
         comm = None
-        use_messaging = messaging_enabled and comm_url and agents and len(agents) > 1
+        use_messaging = messaging_enabled and comm_url and agents and len(agents) > 1 and not shared_log_enabled
         if use_messaging:
             comm = MessagingConnector(agent_id=agent_id, agents=agents, url=comm_url)
 
@@ -247,6 +300,9 @@ class MiniSweAgentV2Runner:
             )
             git_connector.setup(env)
 
+        if shared_log_enabled:
+            _install_shared_log_cli_in_container(env)
+
         # Setup team CLI in the container if either of its consumers
         # (the task_list or the typed protocol verbs) is active.  Both
         # share the same helper.
@@ -258,7 +314,12 @@ class MiniSweAgentV2Runner:
             "agent_id": agent_id if (agents and len(agents) > 1) else None,
             "agents": agents if agents else [],
             "git_enabled": git_enabled,
-            "messaging_enabled": messaging_enabled,
+            "messaging_enabled": messaging_enabled and not shared_log_enabled,
+            "shared_log": shared_log_enabled,
+            "shared_log_taxonomy": shared_log_taxonomy,
+            "shared_log_path": shared_log_path,
+            "announce_task_prompt": bool(agent_cfg.get("announce_task_prompt", False)),
+            "allow_shared_code_prompt": bool(agent_cfg.get("allow_shared_code_prompt", False)),
         }
 
         agent = DefaultAgent(

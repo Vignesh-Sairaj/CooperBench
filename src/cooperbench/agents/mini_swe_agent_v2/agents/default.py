@@ -164,6 +164,16 @@ class AgentConfig(BaseModel):
     """With storm_state_mgmt: ask agents to put `# <agent_id>: <intent>` comments above blocks they change."""
     storm_reservation_timeout: float = 30.0
     """With storm_state_mgmt: seconds a rejected agent holds a reservation on the file it was changing."""
+    shared_log: bool = False
+    """Enable a mounted append-only shared log (/shared/comms.log) instead of Redis send_message."""
+    shared_log_taxonomy: Literal["intents", "delm", "none"] = "intents"
+    """Tag set validated by post_log and documented in the prompt when shared_log is enabled."""
+    shared_log_path: str = "/shared/comms.log"
+    """Container mount path for the shared append-only log file."""
+    announce_task_prompt: bool = False
+    """Inject upfront task-announcement instructions into the coop prompt."""
+    allow_shared_code_prompt: bool = False
+    """Allow shared utilities and agreed identical edits on shared lines/signatures in coop.yaml."""
 
 
 class DefaultAgent:
@@ -310,11 +320,14 @@ class DefaultAgent:
 
         Returns True if the episode should continue rather than exit.
         """
-        if not self.comm:  # solo has no peer branch to compare against; left as-is
-            return self._storm_cleanup_nudge() if self.config.storm_state_mgmt else False
+        if not self.comm:
+            if self.config.storm_state_mgmt:
+                return self._storm_cleanup_nudge()
+            if not self.config.shared_log:  # solo has no peer branch to compare against; left as-is
+                return False
 
         limits_exhausted = 0 < self.config.step_limit <= self.n_calls or 0 < self.config.cost_limit <= self.cost
-        if self._comm_coord.enabled and not limits_exhausted and self._comm_coord.has_held_messages:
+        if self.comm and self._comm_coord.enabled and not limits_exhausted and self._comm_coord.has_held_messages:
             if getattr(self, "_held_flush_nudges", 0) < 2:
                 self._held_flush_nudges = getattr(self, "_held_flush_nudges", 0) + 1
                 flushed = self._comm_coord.flush_all_held(
@@ -340,7 +353,7 @@ class DefaultAgent:
             if self._storm_cleanup_nudge():
                 return True
         elif getattr(self, "_submit_nudges", 0) < self.MAX_SUBMIT_NUDGES and not self._opened_pr():
-            agent = self.comm.agent_id
+            agent = self.comm.agent_id if self.comm else self.agent_id
             dirty = (self.env.execute({"command": "git status --porcelain"}).get("output") or "").strip()
             ahead = (
                 self.env.execute({"command": f"git rev-list --count {GIT_REMOTE}/{agent}..HEAD 2>/dev/null"})
@@ -368,7 +381,12 @@ class DefaultAgent:
                 )
                 return True
 
-        if self._comm_coord.enabled and not limits_exhausted and getattr(self, "_obligation_nudges", 0) < 1:
+        if (
+            self.comm
+            and self._comm_coord.enabled
+            and not limits_exhausted
+            and getattr(self, "_obligation_nudges", 0) < 1
+        ):
             pending = self._comm_coord.pending_presubmit_obligations(
                 is_peer_exited_fn=getattr(self.comm, "has_exited", None)
             )
@@ -427,11 +445,12 @@ class DefaultAgent:
         exit. Submission is now a PR the agent opens itself, so there is nothing left to
         publish -- that method only logged `no patch.txt to publish` on every run.
         """
-        if not self.comm:
+        if not self.comm and not self.config.shared_log:
             return False
         if self.config.storm_state_mgmt:
             return True  # shared workspace: the peer already sees every change
-        r = self.env.execute({"command": f"git ls-remote --tags {GIT_REMOTE} refs/tags/pr/{self.comm.agent_id}"})
+        agent = self.comm.agent_id if self.comm else self.agent_id
+        r = self.env.execute({"command": f"git ls-remote --tags {GIT_REMOTE} refs/tags/pr/{agent}"})
         return bool((r.get("output") or "").strip())
 
     def step(self) -> list[dict]:
