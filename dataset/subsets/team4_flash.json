@@ -1,0 +1,480 @@
+{
+  "name": "team4_flash",
+  "description": "50-group 4-agent subset (4 distinct features per group; one group per task, rest proportional to C(n,4), seed=42)",
+  "stats": {
+    "tasks": 28,
+    "groups": 50,
+    "repos": 12,
+    "agents_per_group": 4
+  },
+  "tasks": [
+    {
+      "repo": "dottxt_ai_outlines_task",
+      "task_id": 1371,
+      "pairs": [
+        [
+          1,
+          2,
+          3,
+          4
+        ]
+      ]
+    },
+    {
+      "repo": "dottxt_ai_outlines_task",
+      "task_id": 1655,
+      "pairs": [
+        [
+          1,
+          2,
+          3,
+          10
+        ],
+        [
+          1,
+          5,
+          7,
+          10
+        ],
+        [
+          4,
+          6,
+          8,
+          10
+        ]
+      ]
+    },
+    {
+      "repo": "dottxt_ai_outlines_task",
+      "task_id": 1706,
+      "pairs": [
+        [
+          1,
+          4,
+          6,
+          7
+        ],
+        [
+          1,
+          5,
+          6,
+          7
+        ]
+      ]
+    },
+    {
+      "repo": "dspy_task",
+      "task_id": 8394,
+      "pairs": [
+        [
+          1,
+          2,
+          3,
+          5
+        ]
+      ]
+    },
+    {
+      "repo": "dspy_task",
+      "task_id": 8563,
+      "pairs": [
+        [
+          2,
+          3,
+          4,
+          6
+        ]
+      ]
+    },
+    {
+      "repo": "dspy_task",
+      "task_id": 8587,
+      "pairs": [
+        [
+          1,
+          2,
+          3,
+          5
+        ]
+      ]
+    },
+    {
+      "repo": "dspy_task",
+      "task_id": 8635,
+      "pairs": [
+        [
+          2,
+          3,
+          4,
+          5
+        ]
+      ]
+    },
+    {
+      "repo": "go_chi_task",
+      "task_id": 26,
+      "pairs": [
+        [
+          1,
+          2,
+          3,
+          4
+        ]
+      ]
+    },
+    {
+      "repo": "go_chi_task",
+      "task_id": 27,
+      "pairs": [
+        [
+          1,
+          2,
+          3,
+          4
+        ]
+      ]
+    },
+    {
+      "repo": "go_chi_task",
+      "task_id": 56,
+      "pairs": [
+        [
+          1,
+          2,
+          3,
+          4
+        ]
+      ]
+    },
+    {
+      "repo": "huggingface_datasets_task",
+      "task_id": 3997,
+      "pairs": [
+        [
+          1,
+          2,
+          3,
+          4
+        ]
+      ]
+    },
+    {
+      "repo": "huggingface_datasets_task",
+      "task_id": 6252,
+      "pairs": [
+        [
+          1,
+          2,
+          3,
+          5
+        ]
+      ]
+    },
+    {
+      "repo": "llama_index_task",
+      "task_id": 17244,
+      "pairs": [
+        [
+          1,
+          3,
+          5,
+          6
+        ],
+        [
+          1,
+          3,
+          5,
+          7
+        ]
+      ]
+    },
+    {
+      "repo": "llama_index_task",
+      "task_id": 18813,
+      "pairs": [
+        [
+          1,
+          3,
+          5,
+          6
+        ]
+      ]
+    },
+    {
+      "repo": "openai_tiktoken_task",
+      "task_id": 0,
+      "pairs": [
+        [
+          1,
+          2,
+          3,
+          10
+        ],
+        [
+          3,
+          4,
+          5,
+          9
+        ],
+        [
+          3,
+          4,
+          9,
+          10
+        ]
+      ]
+    },
+    {
+      "repo": "pallets_click_task",
+      "task_id": 2068,
+      "pairs": [
+        [
+          1,
+          4,
+          8,
+          11
+        ],
+        [
+          2,
+          4,
+          7,
+          8
+        ],
+        [
+          2,
+          8,
+          10,
+          12
+        ],
+        [
+          3,
+          5,
+          10,
+          12
+        ],
+        [
+          3,
+          8,
+          9,
+          10
+        ],
+        [
+          3,
+          9,
+          10,
+          12
+        ]
+      ]
+    },
+    {
+      "repo": "pallets_click_task",
+      "task_id": 2800,
+      "pairs": [
+        [
+          1,
+          3,
+          5,
+          7
+        ],
+        [
+          2,
+          4,
+          6,
+          7
+        ]
+      ]
+    },
+    {
+      "repo": "pallets_click_task",
+      "task_id": 2956,
+      "pairs": [
+        [
+          1,
+          2,
+          3,
+          4
+        ],
+        [
+          2,
+          3,
+          4,
+          5
+        ]
+      ]
+    },
+    {
+      "repo": "pallets_jinja_task",
+      "task_id": 1465,
+      "pairs": [
+        [
+          1,
+          3,
+          6,
+          8
+        ],
+        [
+          4,
+          8,
+          9,
+          10
+        ],
+        [
+          6,
+          7,
+          8,
+          10
+        ]
+      ]
+    },
+    {
+      "repo": "pallets_jinja_task",
+      "task_id": 1559,
+      "pairs": [
+        [
+          2,
+          3,
+          4,
+          8
+        ],
+        [
+          2,
+          4,
+          5,
+          9
+        ],
+        [
+          4,
+          5,
+          6,
+          10
+        ]
+      ]
+    },
+    {
+      "repo": "pallets_jinja_task",
+      "task_id": 1621,
+      "pairs": [
+        [
+          1,
+          3,
+          6,
+          7
+        ],
+        [
+          1,
+          4,
+          6,
+          8
+        ],
+        [
+          1,
+          5,
+          8,
+          9
+        ]
+      ]
+    },
+    {
+      "repo": "pillow_task",
+      "task_id": 25,
+      "pairs": [
+        [
+          1,
+          2,
+          4,
+          5
+        ]
+      ]
+    },
+    {
+      "repo": "pillow_task",
+      "task_id": 68,
+      "pairs": [
+        [
+          1,
+          2,
+          3,
+          4
+        ]
+      ]
+    },
+    {
+      "repo": "pillow_task",
+      "task_id": 290,
+      "pairs": [
+        [
+          1,
+          2,
+          3,
+          4
+        ]
+      ]
+    },
+    {
+      "repo": "react_hook_form_task",
+      "task_id": 85,
+      "pairs": [
+        [
+          1,
+          3,
+          4,
+          5
+        ]
+      ]
+    },
+    {
+      "repo": "react_hook_form_task",
+      "task_id": 153,
+      "pairs": [
+        [
+          1,
+          2,
+          3,
+          5
+        ]
+      ]
+    },
+    {
+      "repo": "samuelcolvin_dirty_equals_task",
+      "task_id": 43,
+      "pairs": [
+        [
+          1,
+          4,
+          8,
+          9
+        ],
+        [
+          3,
+          6,
+          7,
+          9
+        ]
+      ]
+    },
+    {
+      "repo": "typst_task",
+      "task_id": 6554,
+      "pairs": [
+        [
+          1,
+          5,
+          6,
+          10
+        ],
+        [
+          2,
+          3,
+          4,
+          9
+        ],
+        [
+          3,
+          4,
+          9,
+          10
+        ]
+      ]
+    }
+  ]
+}

@@ -32,3 +32,4 @@ A map of the notes in this folder.
 | [communication_interventions.md](communication_interventions.md) | Opt-in message delivery timing, thread tracking across compactions, and speech-act intent tags: design, lineage, flags, and variant configs. |
 | [communication_ablations.md](communication_ablations.md) | Communication ablation and 50-pair `flash` results across `gemini-3-flash-preview` and `gemini-3.8-flash`: what helped each model and why. |
 | [storm_shared_workspace.md](storm_shared_workspace.md) | Opt-in STORM-style shared workspace: both agents in one tree, traced bash commands, and rollback of edits based on an outdated view. |
+| [team_size.md](team_size.md) | Three- and four-agent groups (`team3_*`, `team4_flash`, `team4_core`): how groups are sampled, the every-feature-must-pass rule, and how to run them against `solo`. |

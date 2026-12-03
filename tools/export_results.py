@@ -67,6 +67,11 @@ PAIR_FIELDS = [
     "patch_lines_total",
 ]
 
+# Extra pairs.csv columns, written only for runs with 3- or 4-agent groups (pair exports are
+# unchanged). feature_a/feature_b then hold the group's first two features; `features` lists all of
+# them and `features_passed` counts how many passed (the group passes only when all pass, i.e. both_passed).
+GROUP_FIELDS = ["features", "features_passed"]
+
 AGENT_FIELDS = [
     "repo",
     "task_id",
@@ -264,6 +269,13 @@ def export_pair(pair_dir: Path, setting: str) -> tuple[dict, list[dict], list[Pa
         "messages_sent": result.get("messages_sent", 0),
         "patch_lines_total": sum(r["patch_lines"] or 0 for r in agent_rows),
     }
+    if len(features) in (3, 4):
+        frs = ev.get("feature_results") or []
+        pair_row["features"] = ",".join(str(f) for f in features)
+        pair_row["features_passed"] = f"{sum(bool(fr.get('passed')) for fr in frs)}/{len(features)}"
+        by_id = {fr.get("feature_id"): bool(fr.get("passed")) for fr in frs}
+        pair_row["feature_a_passed"] = by_id.get(fa, False)
+        pair_row["feature_b_passed"] = by_id.get(fb, False)
     return pair_row, agent_rows, traj_paths
 
 
@@ -346,6 +358,12 @@ def render_summary(run: dict, pairs: list[dict], hand_written: dict[str, str]) -
     ]
     for p in pairs:
         mark = lambda v: "yes" if v else "no"  # noqa: E731
+        if "features" in p:  # 3- or 4-agent group: list all features and the per-feature pass count
+            lines.append(
+                f"| `{p['repo']}/{p['task_id']}` ({p['features']}) | {mark(p['both_passed'])} "
+                f"| {p['features_passed']} passed | | {p['merge_status']} | `${p['cost_usd']:.2f}` |"
+            )
+            continue
         lines.append(
             f"| `{p['repo']}/{p['task_id']}` ({p['feature_a']},{p['feature_b']}) | {mark(p['both_passed'])} "
             f"| {mark(p['feature_a_passed'])} | {mark(p['feature_b_passed'])} | {p['merge_status']} "
@@ -449,7 +467,7 @@ def main() -> int:
     out = Path(args.results_dir) / args.run_name
     out.mkdir(parents=True, exist_ok=True)
     (out / "run.json").write_text(json.dumps(run, indent=2) + "\n")
-    write_csv(out / "pairs.csv", PAIR_FIELDS, pairs)
+    write_csv(out / "pairs.csv", PAIR_FIELDS + (GROUP_FIELDS if any("features" in p for p in pairs) else []), pairs)
     write_csv(out / "agents.csv", AGENT_FIELDS, agents)
 
     summary_md = out / "summary.md"

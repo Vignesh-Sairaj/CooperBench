@@ -106,16 +106,32 @@ def discover_tasks(
                         }
                     )
             elif subset_data and task_key in subset_data["pairs"]:
-                # Use specific pairs from subset
+                # Use specific pairs (or 3- or 4-feature groups) from subset
                 for pair in subset_data["pairs"][task_key]:
-                    f1, f2 = pair
-                    if f1 in feature_ids and f2 in feature_ids:
-                        tasks.append(
-                            {
-                                "repo": repo_dir.name,
-                                "task_id": task_id,
-                                "features": [f1, f2],
-                            }
+                    if len(pair) == 2:
+                        f1, f2 = pair
+                        if f1 in feature_ids and f2 in feature_ids:
+                            tasks.append(
+                                {
+                                    "repo": repo_dir.name,
+                                    "task_id": task_id,
+                                    "features": [f1, f2],
+                                }
+                            )
+                    elif len(pair) in (3, 4):
+                        # 3- or 4-agent groups: one agent per feature, all distinct.
+                        if len(set(pair)) == len(pair) and all(f in feature_ids for f in pair):
+                            tasks.append(
+                                {
+                                    "repo": repo_dir.name,
+                                    "task_id": task_id,
+                                    "features": list(pair),
+                                }
+                            )
+                    else:
+                        raise ValueError(
+                            f"Subset entry {list(pair)} for {repo_dir.name}/task{task_id} has {len(pair)} "
+                            "features; only groups of 2, 3 or 4 are supported"
                         )
             else:
                 # All pairwise combinations: nC2

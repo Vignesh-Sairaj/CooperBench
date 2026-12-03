@@ -8,6 +8,7 @@ from pathlib import Path
 from rich.progress import BarColumn, Progress, SpinnerColumn, TaskProgressColumn, TextColumn
 from rich.table import Table
 
+from cooperbench.eval.group import is_group_run, test_merged_group, test_solo_group
 from cooperbench.eval.runs import discover_runs
 from cooperbench.eval.sandbox import _sanitize_patch, test_merged, test_solo
 from cooperbench.runner.tasks import DEFAULT_DATASET_DIR, DEFAULT_LOGS_DIR
@@ -98,6 +99,12 @@ def evaluate(
 
     # For GCP with multiple runs, use batch mode for efficiency
     if backend in ("gcp", "gcp_batch") and len(runs) > 1:
+        if any(is_group_run(r["features"]) for r in runs):
+            console.print(
+                "[yellow]warning:[/yellow] 3- and 4-agent group runs are graded with --backend docker or modal only; "
+                "GCP batch grading supports pairs only."
+            )
+            return
         passed, failed, errors, skipped, results = _run_gcp_batch(runs, concurrency, force, dataset_dir=dataset_dir)
     else:
         # Docker/Modal: run interactively
@@ -126,7 +133,14 @@ def evaluate(
                     console.print(f"[red]✗ error[/red]: {result['error']}")
                 elif result.get("both_passed"):
                     passed = 1
-                    console.print("[green]✓ pass[/green] both features")
+                    console.print(
+                        "[green]✓ pass[/green] all features"
+                        if is_group_run(run_info["features"])
+                        else "[green]✓ pass[/green] both features"
+                    )
+                elif is_group_run(run_info["features"]):
+                    failed = 1
+                    console.print(f"[yellow]✗ partial[/yellow] {_group_marks(result)}")
                 else:
                     failed = 1
                     f1 = "[green]✓[/green]" if result.get("feature1", {}).get("passed") else "[red]✗[/red]"
@@ -325,6 +339,8 @@ def _evaluate_single(
     repo = run_info["repo"]
     task_id = run_info["task_id"]
     features = run_info["features"]
+    if is_group_run(features):
+        return _evaluate_group(run_info, backend=backend, dataset_dir=dataset_dir)
     f1, f2 = features[0], features[1]
 
     if setting == "solo":
@@ -392,6 +408,49 @@ def _evaluate_single(
         json.dump(eval_result, f, indent=2)
 
     return eval_result
+
+
+def _evaluate_group(run_info: dict, backend: str = "docker", dataset_dir: str | None = None) -> dict:
+    """Evaluate a 3- or 4-agent group run (coop) or a solo run on the same features."""
+    log_dir = Path(run_info["log_dir"])
+    features = run_info["features"]
+    if run_info["setting"] == "solo":
+        patch_file = log_dir / "solo.patch"
+        result = test_solo_group(
+            repo_name=run_info["repo"],
+            task_id=run_info["task_id"],
+            feature_ids=features,
+            patch=patch_file.read_text() if patch_file.exists() else "",
+            backend=backend,
+            dataset_dir=dataset_dir,
+        )
+    else:
+        # The coop runner sorts features and saves each agent's patch as agent<feature_id>.patch.
+        ordered = sorted(features)
+        patches = [
+            (log_dir / f"agent{fid}.patch").read_text() if (log_dir / f"agent{fid}.patch").exists() else ""
+            for fid in ordered
+        ]
+        result = test_merged_group(
+            repo_name=run_info["repo"],
+            task_id=run_info["task_id"],
+            feature_ids=ordered,
+            patches=list(patches),
+            backend=backend,
+            dataset_dir=dataset_dir,
+        )
+    result.setdefault("repo", run_info["repo"])
+    result.setdefault("task_id", run_info["task_id"])
+    with open(log_dir / "eval.json", "w") as f:
+        json.dump(result, f, indent=2)
+    return result
+
+
+def _group_marks(result: dict) -> str:
+    """Per-feature pass marks for a 3- or 4-agent group, e.g. ``3/4 f1✓ f4✓ f7✗ f9✓``."""
+    frs = result.get("feature_results") or []
+    marks = " ".join(f"f{fr['feature_id']}{'[green]✓[/green]' if fr['passed'] else '[red]✗[/red]'}" for fr in frs)
+    return f"{result.get('n_passed', 0)}/{len(frs)} {marks}"
 
 
 def _run_with_progress(runs: list, eval_run, concurrency: int) -> tuple:
