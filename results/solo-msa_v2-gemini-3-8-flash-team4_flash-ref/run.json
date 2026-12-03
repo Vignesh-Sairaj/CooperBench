@@ -1,0 +1,46 @@
+{
+  "run_name": "solo-msa_v2-gemini-3-8-flash-team4_flash-ref",
+  "setting": "solo",
+  "git_enabled": false,
+  "agent_framework": "mini_swe_agent_v2",
+  "model": "vertex_ai/gemini-3.8-flash",
+  "subset": "team4_flash",
+  "concurrency": 8,
+  "key_slot": 4,
+  "command": "cooperbench run -n solo-msa_v2-gemini-3-8-flash-team4_flash-ref -s team4_flash -a mini_swe_agent_v2 -m vertex_ai/gemini-3.8-flash --agent-config configs/reference/medium.yaml --setting solo -c 8 --backend docker",
+  "git_commit": "2fa5027d8424df40bd2079773a80d72aa9b1f88f",
+  "git_dirty": false,
+  "agent_config_path": "configs/reference/medium.yaml",
+  "agent_config": "# Reference agent config, thinking level: medium. Frozen on 2026-11-02: do not edit.\n# Every run whose results are compared uses one of configs/reference/{low,medium,high}.yaml;\n# they differ only in thinkingLevel. medium is the default (tools/run.sh uses it).\n# Settings: 500 steps per agent, compaction at 128K tokens, per-turn step counter,\n# $40 per-agent cost cap, containers kept alive for 10 hours.\n# Reasons and evidence: notes/model_config.md#reference-setup.\n# For an intervention, copy this file to configs/variants/ and add only its flag.\nagent:\n  cost_limit: 40.0\n  step_limit: 500\n  compaction_token_trigger: 128000\n  step_counter: true\n\nenvironment:\n  container_timeout: \"10h\"\n\nmodel:\n  model_kwargs:\n    drop_params: true\n    thinkingConfig:\n      thinkingLevel: medium\n      includeThoughts: true\n",
+  "budgets": {
+    "step_limit": 500,
+    "compaction_token_trigger": 128000,
+    "thinking_level": "medium"
+  },
+  "versions": {
+    "cooperbench": "0.0.29",
+    "litellm": "1.109.1"
+  },
+  "started_at": "2026-12-02T23:35:03.753527",
+  "completed_at": "2026-12-03T03:43:32.945065",
+  "raw_logs": "logs/solo-msa_v2-gemini-3-8-flash-team4_flash-ref",
+  "headline": {
+    "pairs": 50,
+    "passed": 20,
+    "pass_rate": 0.4,
+    "merge_conflicts": 0,
+    "agents_at_step_limit": 0,
+    "agents_errored": 0,
+    "cost_usd": 48.4007,
+    "cost_per_pair_usd": 0.968,
+    "wall_minutes": 248.5
+  },
+  "load": {
+    "peak_input_tokens_per_min": 3708755,
+    "median_input_tokens_per_min": 1238112,
+    "peak_calls_per_min": 54,
+    "total_retries": 0,
+    "rate_limit_retries": 0,
+    "server_busy_retries": 0
+  }
+}
