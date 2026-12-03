@@ -7,7 +7,9 @@ the template with those branches stripped down to their 2-agent text.
 
 from __future__ import annotations
 
+import os
 import re
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -21,7 +23,7 @@ ONLY_MANY = re.compile(r"\{% if many %\}" + NO_TAG + r"\{% endif %\}", re.DOTALL
 SET_MANY = "{% set many = agents | length > 2 %}"
 
 
-def _render(template: str, n_agents: int, messaging: bool, git: bool) -> str:
+def _render(template: str, n_agents: int, messaging: bool, git: bool, **extra) -> str:
     agents = [f"agent{i + 1}" for i in range(n_agents)]
     return Template(template, undefined=StrictUndefined).render(
         task="TASK",
@@ -33,6 +35,7 @@ def _render(template: str, n_agents: int, messaging: bool, git: bool) -> str:
         release="6",
         version="1",
         machine="x86_64",
+        **extra,
     )
 
 
@@ -60,3 +63,66 @@ def test_four_agent_prompt_names_every_colleague():
     assert "All 4 features pass their tests" in inst
     assert "for b in agent1 agent3 agent4; do" in inst
     assert "Your colleague is" not in inst
+
+
+def test_four_agent_merge_check_handles_up_to_date_clean_and_conflict(tmp_path: Path):
+    """Both 4-agent merge-check loops must not falsely flag a colleague still at base."""
+    inst = _render(_templates()["instance_template"], 4, True, True, allow_shared_code_prompt=True)
+
+    block_match = re.search(r"```bash\n(for b in agent1 agent3 agent4; do\n.*?\ndone)\n```", inst, re.DOTALL)
+    inline_match = re.search(r"`(for b in agent1 agent3 agent4; do .*?; done)`", inst)
+    assert block_match and inline_match
+    snippets = [block_match.group(1), inline_match.group(1)]
+
+    env = {
+        **os.environ,
+        "GIT_CONFIG_GLOBAL": "/dev/null",
+        "GIT_CONFIG_NOSYSTEM": "1",
+        "GIT_AUTHOR_NAME": "t",
+        "GIT_AUTHOR_EMAIL": "t@t",
+        "GIT_COMMITTER_NAME": "t",
+        "GIT_COMMITTER_EMAIL": "t@t",
+    }
+    remote = tmp_path / "remote.git"
+    work = tmp_path / "work"
+    subprocess.run(["git", "init", "-q", "--bare", str(remote)], env=env, check=True)
+    subprocess.run(["git", "clone", "-q", str(remote), str(work)], env=env, check=True)
+
+    def git(*args: str) -> str:
+        return subprocess.run(["git", *args], cwd=work, env=env, capture_output=True, text=True, check=True).stdout
+
+    (work / "shared.txt").write_text("line1\nline2\nline3\n")
+    git("add", "shared.txt")
+    git("commit", "-qm", "base")
+    git("branch", "-M", "main")
+    git("push", "-q", "origin", "main")
+
+    # agent1: clean non-conflicting change; agent3: conflicting edit; agent4: pushed at base only.
+    git("checkout", "-q", "-b", "agent1", "main")
+    (work / "other.txt").write_text("clean\n")
+    git("add", "other.txt")
+    git("commit", "-qm", "agent1")
+    git("push", "-q", "origin", "agent1")
+
+    git("checkout", "-q", "-b", "agent3", "main")
+    (work / "shared.txt").write_text("line1\nagent3\nline3\n")
+    git("commit", "-qam", "agent3")
+    git("push", "-q", "origin", "agent3")
+
+    git("checkout", "-q", "-b", "agent4", "main")
+    git("push", "-q", "origin", "agent4")
+
+    git("checkout", "-q", "-b", "agent2", "main")
+    (work / "shared.txt").write_text("line1\nagent2\nline3\n")
+    git("commit", "-qam", "agent2")
+    git("fetch", "-q", "origin")
+
+    for snippet in snippets:
+        proc = subprocess.run(["bash", "-c", snippet], cwd=work, env=env, capture_output=True, text=True)
+        assert proc.returncode == 0, proc.stderr
+        assert "CLEAN with agent1" in proc.stdout
+        assert "CONFLICT with agent3" in proc.stdout
+        assert "CLEAN with agent4" in proc.stdout
+        assert "CONFLICT with agent1" not in proc.stdout
+        assert "CONFLICT with agent4" not in proc.stdout
+        assert git("status", "--porcelain") == ""

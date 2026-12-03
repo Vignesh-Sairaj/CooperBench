@@ -264,3 +264,38 @@ def test_conflict_fallback_rejects_partial_agent1_pass(world):
     assert r["merge"]["strategy"] == "naive"
     assert r["n_passed"] == 0
     assert not r["all_passed"] and not r["both_passed"]
+
+
+def _install_failing_pre_commit_hook(world, hooks_dir: Path) -> None:
+    hooks_dir.mkdir(parents=True, exist_ok=True)
+    hook = hooks_dir / "pre-commit"
+    hook.write_text("#!/bin/sh\necho 'pre-commit rejected' >&2\nexit 1\n")
+    hook.chmod(0o755)
+    subprocess.run(
+        ["git", "config", "core.hooksPath", str(hooks_dir)],
+        cwd=world["sb"].root / "repo",
+        env=world["sb"].env,
+        check=True,
+    )
+
+
+def test_repo_pre_commit_hook_does_not_corrupt_branches(world, tmp_path: Path):
+    """A rejecting repo hook (e.g. husky pre-commit) must not block grader commits or leak files."""
+    patches = [world["make_patch"](world["feature"](f)) for f in FEATURES]
+    _install_failing_pre_commit_hook(world, tmp_path / "hooks")
+    r = _merged(world, patches)
+    assert r["error"] is None
+    assert r["apply_status"] == {f"agent{i}": "applied" for i in range(1, 5)}
+    assert r["merge"]["status"] == "clean"
+    assert r["all_passed"] and r["n_passed"] == 4
+
+
+def test_repo_pre_commit_hook_does_not_block_identical_merge(world, tmp_path: Path):
+    """Identical-patch normalization must also bypass repo pre-commit hooks."""
+    everything = {k: v for f in FEATURES for k, v in world["feature"](f).items()}
+    shared = world["make_patch"](everything)
+    _install_failing_pre_commit_hook(world, tmp_path / "hooks")
+    r = _merged(world, [shared, shared, shared, shared])
+    assert r["error"] is None
+    assert r["merge"]["status"] == "identical"
+    assert r["all_passed"] and r["n_passed"] == 4

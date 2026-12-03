@@ -238,7 +238,7 @@ class TestCoopPromptFlags:
         assert "Announce your task early:" in inst
         assert "ask your colleagues for theirs" in inst
         assert "All 4 PRs are merged using 3-way `git merge`" in inst
-        assert "for b in agent2 agent3 agent4; do git merge --no-commit --no-ff origin/$b" in inst
+        assert "for b in agent2 agent3 agent4; do if git merge --no-commit --no-ff origin/$b;" in inst
         assert "message the colleague involved and align the shared edit." in inst
 
 

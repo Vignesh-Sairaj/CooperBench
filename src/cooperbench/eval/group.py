@@ -192,6 +192,9 @@ def _setup_group_branches(sb: Sandbox, n: int) -> dict:
 cd /workspace/repo
 git config user.email "eval@cooperbench.local"
 git config user.name "CooperBench Eval"
+# Disable repo hooks (e.g. husky pre-commit type-checks in react_hook_form_task/85) so
+# grading commits cannot be rejected or rewritten and leak staged files across branches.
+git config core.hooksPath /dev/null
 BASE_SHA=$(git rev-parse HEAD)
 echo "BASE_SHA=$BASE_SHA"
 
@@ -215,7 +218,7 @@ for i in $(seq 1 {n}); do
     git checkout -q -b agent$i 2>&1
     apply_patch $i
     git add -A
-    git commit -q -m "Agent $i changes" --allow-empty 2>&1
+    git commit --no-verify -q -m "Agent $i changes" --allow-empty 2>&1
 done
 git checkout -q $BASE_SHA 2>&1
 echo "SETUP_COMPLETE"
@@ -244,7 +247,7 @@ cd /workspace/repo
 git checkout -q -B integration agent1 2>&1
 for i in $(seq 2 {n}); do
     if git merge agent$i --no-commit --no-ff 2>&1; then
-        git commit -q -m "Merge agent$i" --allow-empty 2>&1
+        git commit --no-verify -q -m "Merge agent$i" --allow-empty 2>&1
     else
         echo "CONFLICT_AT=$i"
         git merge --abort 2>/dev/null || git reset -q --hard 2>/dev/null
@@ -290,7 +293,7 @@ git checkout -q {base_sha} 2>&1
 git checkout -q -B identical-merge 2>&1
 if git apply /patches/patch1.patch 2>/dev/null || git apply --recount /patches/patch1.patch 2>/dev/null; then
     git add -A
-    git commit -q -m 'merged' --allow-empty 2>&1
+    git commit --no-verify -q -m 'merged' --allow-empty 2>&1
     git diff {base_sha} HEAD > /patches/merged.patch
 else
     cp /patches/patch1.patch /patches/merged.patch
