@@ -126,3 +126,37 @@ def test_four_agent_merge_check_handles_up_to_date_clean_and_conflict(tmp_path: 
         assert "CONFLICT with agent1" not in proc.stdout
         assert "CONFLICT with agent4" not in proc.stdout
         assert git("status", "--porcelain") == ""
+
+
+@pytest.mark.parametrize(
+    ("variant_name", "expected_thinking"),
+    [
+        ("message_intents_medium.yaml", "medium"),
+        ("message_intents_ref_low.yaml", "low"),
+    ],
+)
+def test_message_intents_variants_render_for_two_and_four_agents(variant_name: str, expected_thinking: str):
+    """Reference message_intents configs inherit coop.yaml so 4-agent prompts stay intact."""
+    from cooperbench.agents.mini_swe_agent_v2.utils.serialize import recursive_merge
+
+    repo_root = Path(__file__).resolve().parents[3]
+    base_cfg = yaml.safe_load(COOP_YAML.read_text())
+    overrides = yaml.safe_load((repo_root / "configs" / "variants" / variant_name).read_text())
+    assert "instance_template" not in overrides.get("agent", {})
+    merged = recursive_merge(base_cfg, overrides)
+    assert merged["model"]["model_kwargs"]["thinkingConfig"]["thinkingLevel"] == expected_thinking
+
+    agent_cfg = merged["agent"]
+    inst2 = _render(agent_cfg["instance_template"], 2, True, True, message_intents=agent_cfg["message_intents"])
+    assert "Your colleague is agent1." in inst2
+    assert "Both features pass their tests" in inst2
+    assert "--intent <Proposal|Request|Response|ACK|FYI>" in inst2
+
+    inst4 = _render(agent_cfg["instance_template"], 4, True, True, message_intents=agent_cfg["message_intents"])
+    assert "Your colleagues are agent1, agent3, agent4." in inst4
+    assert "All 4 features pass their tests" in inst4
+    assert "All 4 PRs are merged" in inst4
+    assert "To tell all of them something, send it to each one." in inst4
+    assert "--intent <Proposal|Request|Response|ACK|FYI>" in inst4
+    assert "if git merge --no-commit --no-ff origin/$b;" in inst4
+    assert "Your colleague is" not in inst4

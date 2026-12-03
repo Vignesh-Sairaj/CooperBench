@@ -40,7 +40,38 @@ agent:
     {% if messaging_enabled %}
     ## Messaging
 
-    {% if many %}Use `send_message` in bash to talk to a colleague (one recipient per message).{% else %}Use `send_message` in bash to talk to your colleague.{% endif %} Use a heredoc so your message can contain any characters:
+    {% if message_intents | default(false) %}{% if many %}Use `send_message` in bash with `--intent <Proposal|Request|Response|ACK|FYI>` to talk to a colleague (one recipient per message) so they immediately know whether a reply is needed:{% else %}Use `send_message` in bash with `--intent <Proposal|Request|Response|ACK|FYI>` so your colleague immediately knows whether a reply is needed:{% endif %}
+
+    - `Proposal`: propose a file split, shared helper, or edit boundary (expects `ACK` or `Response`)
+    - `Request`: ask a concrete question or request a change (expects `Response` or `ACK`)
+    - `Response`: answer a `Request` or counter-propose on a `Proposal`
+    - `ACK`: confirm agreement with a `Proposal` or `Request`
+    - `FYI`: share a one-way progress update that requires no reply
+
+    ```bash
+    send_message --intent Proposal {{ agents | reject('equalto', agent_id) | first }} <<'MSG'
+    I am editing cli.py lines 40-90 and adding a helper at the bottom of utils.py. Does that work for you?
+    MSG
+    ```
+
+    **When you need a reply before continuing**, add `--wait` to {% if many %}block until that colleague responds (up to 60 seconds):{% else %}block until your colleague responds (up to 60 seconds):{% endif %}
+
+    ```bash
+    send_message --wait --intent Request {{ agents | reject('equalto', agent_id) | first }} <<'MSG'
+    What files are you planning to edit?
+    MSG
+    ```
+
+    `--wait` returns as soon as they reply, or immediately if they have already finished — it does not always burn the full 60 seconds.
+
+    Tips:
+    - Every `send_message` call MUST include `--intent <Proposal|Request|Response|ACK|FYI>`.
+    - A `send_message` by itself is a valid tool call. You do not need to combine it with other commands.{% if many %}
+    - Your colleagues are {{ agents | reject('equalto', agent_id) | join(', ') }}. To tell all of them something, send it to each one.{% endif %}
+    - Incoming `Request` and `Proposal` messages are prioritized ahead of `FYI` updates and tracked until you answer them with `ACK` or `Response`.
+    {% if many %}- IMPORTANT: Only the system delivers messages from your colleagues.{% else %}- IMPORTANT: Only the system delivers messages from your colleague.{% endif %} Never write `[Message from ...]` yourself.
+    {% if many %}- A colleague may finish and exit before you do.{% else %}- Your colleague may finish and exit before you do.{% endif %} When that happens you are told so explicitly, and any further `send_message` to them fails with a non-zero exit code instead of being silently discarded. Do not keep messaging or waiting after that — reconcile against their published branch and submit.
+    {% else %}{% if many %}Use `send_message` in bash to talk to a colleague (one recipient per message).{% else %}Use `send_message` in bash to talk to your colleague.{% endif %} Use a heredoc so your message can contain any characters:
 
     ```bash
     send_message {{ agents | reject('equalto', agent_id) | first }} <<'MSG'
@@ -66,7 +97,7 @@ agent:
       something, answer when you can — they may be waiting on your reply before continuing.
     {% if many %}- IMPORTANT: Only the system delivers messages from your colleagues.{% else %}- IMPORTANT: Only the system delivers messages from your colleague.{% endif %} Never write `[Message from ...]` yourself.
     {% if many %}- A colleague may finish and exit before you do.{% else %}- Your colleague may finish and exit before you do.{% endif %} When that happens you are told so explicitly, and any further `send_message` to them fails with a non-zero exit code instead of being silently discarded. Do not keep messaging or waiting after that — reconcile against their published branch and submit.
-    {% endif %}{% if shared_log | default(false) %}## Shared Append-Only Log
+    {% endif %}{% endif %}{% if shared_log | default(false) %}## Shared Append-Only Log
 
     `{{ shared_log_path | default('/shared/comms.log') }}` is a plain append-only text file mounted into {% if many %}all {{ agents | length }} containers{% else %}both containers{% endif %} and is your **only** communication channel (there is no direct messaging command and no separate task queue). Nothing from this file is auto-injected into your turns — pull and inspect it whenever needed.
 
