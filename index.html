@@ -1,0 +1,3647 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>CooperBench Studio — Multi-Agent Replay Viewer</title>
+  <style>
+    :root {
+      --bg-base: #0d1117;
+      --bg-panel: #161b22;
+      --bg-surface: #21262d;
+      --bg-hover: #30363d;
+      --border-color: #30363d;
+      --text-main: #c9d1d9;
+      --text-muted: #8b949e;
+      --text-heading: #f0f6fc;
+      --accent-blue: #58a6ff;
+      --accent-green: #3fb950;
+      --accent-red: #f85149;
+      --accent-amber: #d29922;
+      --accent-purple: #bc8cff;
+      --accent-cyan: #39c5cf;
+      --accent-orange: #f0883e;
+      --font-mono: ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, "Liberation Mono", monospace;
+      --font-sans: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+    }
+
+    [data-theme="light"] {
+      --bg-base: #f6f8fa;
+      --bg-panel: #ffffff;
+      --bg-surface: #eaeef2;
+      --bg-hover: #d0d7de;
+      --border-color: #d0d7de;
+      --text-main: #24292f;
+      --text-muted: #57606a;
+      --text-heading: #1f2328;
+      --accent-blue: #0969da;
+      --accent-green: #1a7f37;
+      --accent-red: #cf222e;
+      --accent-amber: #9a6700;
+      --accent-purple: #8250df;
+      --accent-cyan: #1b7c83;
+      --accent-orange: #bc4c00;
+    }
+
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      font-family: var(--font-sans);
+      background-color: var(--bg-base);
+      color: var(--text-main);
+      height: 100vh;
+      display: flex;
+      flex-direction: column;
+      overflow: hidden;
+      font-size: 13px;
+    }
+
+    /* Top Bar */
+    header.top-bar {
+      background-color: var(--bg-panel);
+      border-bottom: 1px solid var(--border-color);
+      padding: 8px 14px;
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+      flex-shrink: 0;
+    }
+    .bar-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      flex-wrap: wrap;
+    }
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      font-weight: 700;
+      font-size: 15px;
+      color: var(--text-heading);
+      letter-spacing: -0.2px;
+      white-space: nowrap;
+    }
+    .brand-badge {
+      background: linear-gradient(135deg, #1f6feb, #8957e5);
+      color: #fff;
+      padding: 2px 7px;
+      border-radius: 4px;
+      font-size: 11px;
+      font-weight: 600;
+      text-transform: uppercase;
+    }
+    .nav-actions {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      flex-shrink: 0;
+    }
+    .pair-select-group {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      flex: 1;
+      min-width: 220px;
+      max-width: 440px;
+    }
+    select.select-input, input.text-input {
+      background-color: var(--bg-surface);
+      color: var(--text-heading);
+      border: 1px solid var(--border-color);
+      border-radius: 6px;
+      padding: 4px 9px;
+      font-size: 12px;
+      font-family: inherit;
+      width: 100%;
+      outline: none;
+    }
+    select.select-input { cursor: pointer; }
+    select.select-input:focus, input.text-input:focus { border-color: var(--accent-blue); }
+
+    .run-badges {
+      display: flex;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 5px;
+      font-size: 11px;
+    }
+    .tag {
+      background-color: var(--bg-surface);
+      border: 1px solid var(--border-color);
+      border-radius: 4px;
+      padding: 2px 6px;
+      font-size: 11px;
+      font-family: var(--font-mono);
+      white-space: nowrap;
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+    }
+    .tag.highlight { border-color: var(--accent-cyan); color: var(--accent-cyan); }
+    .tag.success { border-color: var(--accent-green); color: var(--accent-green); background-color: #3fb95015; }
+    .tag.danger { border-color: var(--accent-red); color: var(--accent-red); background-color: #f8514915; }
+    .tag.warning { border-color: var(--accent-amber); color: var(--accent-amber); background-color: #d2992218; }
+    .tag.purple { border-color: var(--accent-purple); color: var(--accent-purple); background-color: #bc8cff18; }
+    .tag.orange { border-color: var(--accent-orange); color: var(--accent-orange); background-color: #f0883e18; }
+    .tag.blue { border-color: var(--accent-blue); color: var(--accent-blue); background-color: #58a6ff18; }
+
+    /* Compare Runs Bar */
+    .pills-group {
+      display: flex;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 5px;
+      flex: 1;
+    }
+    .run-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      background-color: var(--bg-surface);
+      border: 1px solid var(--border-color);
+      border-radius: 16px;
+      padding: 2px 8px;
+      font-size: 11px;
+      cursor: pointer;
+      user-select: none;
+      transition: all 0.12s ease;
+      white-space: nowrap;
+    }
+    .run-pill:hover { background-color: var(--bg-hover); }
+    .run-pill.active {
+      background-color: #1f6feb22;
+      border-color: var(--accent-blue);
+      color: var(--accent-blue);
+      font-weight: 600;
+    }
+    .run-pill.compare-target {
+      border-color: var(--accent-orange);
+    }
+    .run-pill .status-dot {
+      width: 7px;
+      height: 7px;
+      border-radius: 50%;
+      display: inline-block;
+      flex-shrink: 0;
+    }
+    .status-dot.passed { background-color: var(--accent-green); box-shadow: 0 0 4px var(--accent-green); }
+    .status-dot.failed { background-color: var(--accent-red); }
+    .regime-chip {
+      font-family: var(--font-mono);
+      font-size: 10px;
+      font-weight: 500;
+      padding: 1px 5px;
+      border-radius: 8px;
+      background-color: var(--bg-base);
+      border: 1px solid var(--border-color);
+      color: var(--text-muted);
+    }
+    .run-pill.active .regime-chip {
+      border-color: var(--accent-blue);
+      color: var(--accent-blue);
+    }
+    .badge-sub { font-size: 10px; opacity: 0.8; }
+    .vs-mini-btn {
+      font-family: var(--font-mono);
+      font-size: 9.5px;
+      padding: 0 5px;
+      border-radius: 8px;
+      border: 1px solid var(--border-color);
+      background-color: var(--bg-base);
+      color: var(--text-muted);
+      cursor: pointer;
+    }
+    .vs-mini-btn:hover { color: var(--accent-orange); border-color: var(--accent-orange); }
+    .vs-mini-btn.active { background-color: var(--accent-orange); color: #fff; border-color: var(--accent-orange); }
+
+    /* Per-Feature Strip, Anomaly Banner, Story Strip, Compare Delta */
+    .feature-strip-row {
+      display: flex;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 6px;
+    }
+    .feature-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      padding: 2px 8px;
+      border-radius: 12px;
+      font-family: var(--font-mono);
+      font-size: 11px;
+      cursor: pointer;
+      border: 1px solid var(--border-color);
+      background-color: var(--bg-surface);
+    }
+    .feature-pill.pass { border-color: var(--accent-green); color: var(--accent-green); background-color: #3fb95014; }
+    .feature-pill.fail { border-color: var(--accent-red); color: var(--accent-red); background-color: #f8514914; }
+    .feature-pill.selected { box-shadow: 0 0 0 2px var(--accent-blue); }
+
+    .inline-test-tail {
+      background-color: var(--bg-base);
+      border: 1px solid var(--border-color);
+      border-radius: 6px;
+      padding: 8px 10px;
+      font-family: var(--font-mono);
+      font-size: 11px;
+      display: none;
+      flex-direction: column;
+      gap: 6px;
+    }
+    .inline-test-tail.open { display: flex; }
+    .inline-test-tail pre {
+      max-height: 150px;
+      overflow-y: auto;
+      white-space: pre-wrap;
+      word-break: break-word;
+      color: var(--text-muted);
+      font-size: 10.5px;
+      background-color: var(--bg-panel);
+      border: 1px solid var(--border-color);
+      padding: 6px;
+      border-radius: 4px;
+    }
+
+    .banner-strip {
+      border-radius: 6px;
+      padding: 6px 10px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      font-size: 11.5px;
+      flex-wrap: wrap;
+    }
+    .banner-strip.warning { background-color: #d299221a; border: 1px solid var(--accent-amber); color: var(--text-main); }
+    .banner-strip.danger { background-color: #f851491a; border: 1px solid var(--accent-red); color: var(--text-main); }
+    .banner-strip.story {
+      background-color: #1f6feb14;
+      border: 1px solid var(--accent-blue);
+      flex-direction: column;
+      align-items: stretch;
+      gap: 6px;
+    }
+    .banner-strip.delta {
+      background-color: #f0883e12;
+      border: 1px solid var(--accent-orange);
+      font-size: 11px;
+      font-family: var(--font-mono);
+    }
+
+    .step-jump-chips {
+      display: flex;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 4px;
+    }
+    .step-jump-chip {
+      font-family: var(--font-mono);
+      font-size: 10.5px;
+      padding: 1px 6px;
+      border-radius: 10px;
+      border: 1px solid var(--accent-blue);
+      background-color: var(--bg-panel);
+      color: var(--accent-blue);
+      cursor: pointer;
+    }
+    .step-jump-chip:hover { background-color: #1f6feb33; }
+
+    /* Swimlane Strip for n >= 3 */
+    .swimlane-panel {
+      background-color: var(--bg-panel);
+      border-bottom: 1px solid var(--border-color);
+      padding: 6px 14px;
+      display: none;
+      flex-direction: column;
+      gap: 4px;
+      flex-shrink: 0;
+    }
+    .swimlane-panel.open { display: flex; }
+    .swimlane-toolbar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      font-size: 11px;
+      color: var(--text-muted);
+    }
+    .swimlane-rows {
+      display: flex;
+      flex-direction: column;
+      gap: 3px;
+    }
+    .swimlane-rows.collapsed { display: none; }
+    .swimlane-row {
+      display: grid;
+      grid-template-columns: 185px 1fr 78px;
+      align-items: center;
+      gap: 8px;
+      font-size: 11px;
+    }
+    .swimlane-meta {
+      display: flex;
+      align-items: center;
+      gap: 5px;
+      font-family: var(--font-mono);
+      overflow: hidden;
+      white-space: nowrap;
+    }
+    .swimlane-track {
+      position: relative;
+      height: 14px;
+      background-color: var(--bg-surface);
+      border: 1px solid var(--border-color);
+      border-radius: 3px;
+      cursor: pointer;
+    }
+    .swimlane-tick {
+      position: absolute;
+      top: 1px;
+      bottom: 1px;
+      width: 3px;
+      border-radius: 1px;
+      pointer-events: none;
+    }
+    .swimlane-cursor {
+      position: absolute;
+      top: -1px;
+      bottom: -1px;
+      width: 2px;
+      background-color: var(--text-heading);
+      pointer-events: none;
+    }
+    .pin-btns {
+      display: flex;
+      align-items: center;
+      gap: 3px;
+      justify-content: flex-end;
+    }
+    .pin-btn {
+      font-family: var(--font-mono);
+      font-size: 10px;
+      padding: 1px 5px;
+      border-radius: 3px;
+      border: 1px solid var(--border-color);
+      background-color: var(--bg-surface);
+      color: var(--text-muted);
+      cursor: pointer;
+    }
+    .pin-btn:hover { color: var(--text-heading); }
+    .pin-btn.active { background-color: var(--accent-blue); color: #fff; border-color: var(--accent-blue); font-weight: 700; }
+
+    /* Main Responsive Panes Container */
+    main.panes-container {
+      flex: 1;
+      display: grid;
+      grid-template-columns: minmax(300px, 1fr) minmax(360px, 1.25fr) minmax(300px, 1fr);
+      gap: 1px;
+      background-color: var(--border-color);
+      overflow: hidden;
+      min-height: 0;
+    }
+    main.panes-container.layout-solo {
+      grid-template-columns: minmax(420px, 1.35fr) minmax(340px, 1fr);
+    }
+    main.panes-container.layout-n4-all {
+      grid-template-columns: minmax(300px, 1fr) minmax(360px, 1.2fr) minmax(300px, 1fr);
+    }
+    .stack-col {
+      display: flex;
+      flex-direction: column;
+      gap: 1px;
+      background-color: var(--border-color);
+      min-height: 0;
+      overflow: hidden;
+    }
+    .stack-col > .pane {
+      flex: 1;
+      min-height: 0;
+    }
+
+    .pane {
+      background-color: var(--bg-panel);
+      display: flex;
+      flex-direction: column;
+      min-height: 0;
+      overflow: hidden;
+    }
+
+    .pane-header {
+      padding: 7px 10px;
+      background-color: var(--bg-surface);
+      border-bottom: 1px solid var(--border-color);
+      display: flex;
+      flex-direction: column;
+      gap: 5px;
+      flex-shrink: 0;
+    }
+    .pane-header-title {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+      font-weight: 600;
+      font-size: 12.5px;
+      flex-wrap: wrap;
+    }
+    .agent-title { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+    .agent-pill {
+      padding: 1px 7px;
+      border-radius: 12px;
+      font-size: 10.5px;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.3px;
+    }
+    .agent-pill-a1 { background-color: #1f6feb33; color: var(--accent-blue); border: 1px solid var(--accent-blue); }
+    .agent-pill-a2 { background-color: #bc8cff33; color: var(--accent-purple); border: 1px solid var(--accent-purple); }
+    .agent-pill-a3 { background-color: #39c5cf28; color: var(--accent-cyan); border: 1px solid var(--accent-cyan); }
+    .agent-pill-a4 { background-color: #f0883e33; color: var(--accent-orange); border: 1px solid var(--accent-orange); }
+
+    .pane-switcher {
+      display: inline-flex;
+      gap: 2px;
+    }
+    .pane-switch-btn {
+      font-family: var(--font-mono);
+      font-size: 10px;
+      padding: 1px 5px;
+      border-radius: 3px;
+      border: 1px solid var(--border-color);
+      background-color: var(--bg-base);
+      color: var(--text-muted);
+      cursor: pointer;
+    }
+    .pane-switch-btn.active {
+      background-color: var(--accent-blue);
+      border-color: var(--accent-blue);
+      color: #fff;
+      font-weight: 700;
+    }
+
+    .pane-metrics {
+      display: flex;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 6px;
+      font-size: 11px;
+      font-family: var(--font-mono);
+      color: var(--text-muted);
+    }
+    .phase-pill {
+      padding: 1px 6px;
+      border-radius: 10px;
+      font-size: 10px;
+      font-weight: 600;
+      text-transform: uppercase;
+      border: 1px solid var(--border-color);
+      background-color: var(--bg-base);
+    }
+    .phase-read_explore { color: var(--accent-cyan); border-color: var(--accent-cyan); }
+    .phase-file_edit { color: var(--accent-amber); border-color: var(--accent-amber); }
+    .phase-verify_or_git { color: var(--accent-green); border-color: var(--accent-green); }
+    .phase-message { color: var(--accent-purple); border-color: var(--accent-purple); }
+
+    .tab-bar {
+      display: flex;
+      border-bottom: 1px solid var(--border-color);
+      background-color: var(--bg-base);
+      flex-shrink: 0;
+    }
+    .tab-btn {
+      padding: 5px 10px;
+      font-size: 11px;
+      cursor: pointer;
+      background: none;
+      border: none;
+      color: var(--text-muted);
+      border-bottom: 2px solid transparent;
+      outline: none;
+    }
+    .tab-btn:hover { color: var(--text-main); }
+    .tab-btn.active { color: var(--text-heading); border-bottom-color: var(--accent-blue); font-weight: 600; }
+
+    /* Held Inbox Tray */
+    .held-tray {
+      background-color: #d2992215;
+      border-bottom: 1px solid var(--accent-amber);
+      padding: 6px 10px;
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+      font-size: 11px;
+      flex-shrink: 0;
+    }
+    .held-tray.empty { display: none; }
+    .held-header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      color: var(--accent-amber);
+      font-weight: 600;
+    }
+    .held-pulse {
+      display: inline-block;
+      width: 7px;
+      height: 7px;
+      border-radius: 50%;
+      background-color: var(--accent-amber);
+      animation: pulse 1.5s infinite;
+    }
+    @keyframes pulse {
+      0% { transform: scale(0.95); box-shadow: 0 0 0 0 rgba(210, 153, 34, 0.7); }
+      70% { transform: scale(1); box-shadow: 0 0 0 6px rgba(210, 153, 34, 0); }
+      100% { transform: scale(0.95); box-shadow: 0 0 0 0 rgba(210, 153, 34, 0); }
+    }
+    .held-card {
+      background-color: var(--bg-panel);
+      border: 1px solid var(--border-color);
+      border-radius: 4px;
+      padding: 4px 8px;
+      font-family: var(--font-mono);
+      font-size: 10.5px;
+    }
+
+    /* Scrollable pane body */
+    .pane-body {
+      flex: 1;
+      overflow-y: auto;
+      padding: 8px 10px;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      min-height: 0;
+    }
+
+    /* Center Pane Sticky Header + Stream */
+    .center-sticky {
+      background-color: var(--bg-surface);
+      border-bottom: 1px solid var(--border-color);
+      padding: 8px 10px;
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+      flex-shrink: 0;
+      max-height: 225px;
+      overflow-y: auto;
+    }
+    .threads-header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+      flex-wrap: wrap;
+      font-weight: 600;
+      font-size: 11px;
+      color: var(--text-heading);
+      text-transform: uppercase;
+      letter-spacing: 0.4px;
+    }
+    .thread-row {
+      display: flex;
+      align-items: flex-start;
+      gap: 6px;
+      font-size: 11px;
+      background-color: var(--bg-panel);
+      border: 1px solid var(--border-color);
+      border-radius: 4px;
+      padding: 4px 8px;
+    }
+    .thread-id {
+      font-family: var(--font-mono);
+      font-weight: 700;
+      color: var(--accent-blue);
+    }
+    .thread-status-badge {
+      font-size: 9.5px;
+      padding: 1px 5px;
+      border-radius: 8px;
+      text-transform: uppercase;
+      font-weight: 600;
+    }
+    .thread-status-open { background-color: #f8514933; color: var(--accent-red); border: 1px solid var(--accent-red); }
+    .thread-status-resolved { background-color: #3fb95033; color: var(--accent-green); border: 1px solid var(--accent-green); }
+
+    .chat-stream {
+      flex: 1;
+      overflow-y: auto;
+      padding: 10px;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+    .bubble-wrapper {
+      display: flex;
+      flex-direction: column;
+      gap: 3px;
+      max-width: 92%;
+    }
+    .bubble-wrapper.from-agent1, .bubble-wrapper.from-agent3, .bubble-wrapper.from-solo { align-self: flex-start; }
+    .bubble-wrapper.from-agent2, .bubble-wrapper.from-agent4 { align-self: flex-end; }
+    .chat-bubble {
+      background-color: var(--bg-surface);
+      border: 1px solid var(--border-color);
+      border-radius: 8px;
+      padding: 7px 10px;
+      font-size: 12px;
+      line-height: 1.4;
+    }
+    .bubble-wrapper.from-agent1 .chat-bubble { border-left: 3px solid var(--accent-blue); }
+    .bubble-wrapper.from-agent2 .chat-bubble { border-right: 3px solid var(--accent-purple); }
+    .bubble-wrapper.from-agent3 .chat-bubble { border-left: 3px solid var(--accent-cyan); }
+    .bubble-wrapper.from-agent4 .chat-bubble { border-right: 3px solid var(--accent-orange); }
+
+    .bubble-meta {
+      display: flex;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 5px;
+      font-size: 10px;
+      color: var(--text-muted);
+    }
+    .bubble-body {
+      white-space: pre-wrap;
+      word-break: break-word;
+      font-family: var(--font-sans);
+    }
+    .bubble-footer {
+      margin-top: 5px;
+      padding-top: 4px;
+      border-top: 1px dashed var(--border-color);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+      font-size: 10px;
+      font-family: var(--font-mono);
+    }
+    .status-badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      border-radius: 4px;
+      padding: 1px 5px;
+      font-size: 9.5px;
+    }
+    .status-badge.held { background-color: #d2992222; color: var(--accent-amber); border: 1px solid var(--accent-amber); }
+    .status-badge.delivered { background-color: #3fb95022; color: var(--accent-green); border: 1px solid var(--accent-green); }
+    .status-badge.in_transit { background-color: #39c5cf18; color: var(--accent-cyan); border: 1px solid var(--accent-cyan); }
+    .status-badge.filtered { background-color: #8b949e22; color: var(--text-muted); border: 1px solid var(--border-color); }
+
+    /* Intent & Channel Tag Badges */
+    .intent-badge {
+      font-weight: 700;
+      padding: 1px 5px;
+      border-radius: 4px;
+      font-size: 9.5px;
+      text-transform: uppercase;
+      font-family: var(--font-mono);
+    }
+    .intent-Proposal, .intent-PROPOSAL { background-color: #bc8cff2a; color: var(--accent-purple); border: 1px solid var(--accent-purple); }
+    .intent-Request, .intent-REQUEST { background-color: #f851492a; color: var(--accent-red); border: 1px solid var(--accent-red); }
+    .intent-Response, .intent-RESPONSE { background-color: #58a6ff2a; color: var(--accent-blue); border: 1px solid var(--accent-blue); }
+    .intent-ACK { background-color: #3fb9502a; color: var(--accent-green); border: 1px solid var(--accent-green); }
+    .intent-FYI, .intent-FACT { background-color: #8b949e2a; color: var(--text-muted); border: 1px solid var(--border-color); }
+    .intent-FAIL { background-color: #f851492a; color: var(--accent-red); border: 1px solid var(--accent-red); }
+
+    /* Specialized Channel Event Cards */
+    .channel-card {
+      background-color: var(--bg-surface);
+      border: 1px solid var(--border-color);
+      border-radius: 6px;
+      padding: 6px 9px;
+      font-size: 11.5px;
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+    }
+    .channel-card.border-a1 { border-left: 3px solid var(--accent-blue); }
+    .channel-card.border-a2 { border-left: 3px solid var(--accent-purple); }
+    .channel-card.border-a3 { border-left: 3px solid var(--accent-cyan); }
+    .channel-card.border-a4 { border-left: 3px solid var(--accent-orange); }
+    .channel-card.border-danger { border-left: 3px solid var(--accent-red); background-color: #f8514912; }
+    .channel-card.border-warning { border-left: 3px solid var(--accent-amber); background-color: #d2992212; }
+    .channel-card.read-poll {
+      background-color: var(--bg-base);
+      border-style: dashed;
+      font-family: var(--font-mono);
+      font-size: 10.5px;
+      color: var(--text-muted);
+      padding: 4px 8px;
+    }
+    .channel-card.timeout-collapse {
+      background-color: #d2992212;
+      border: 1px dashed var(--accent-amber);
+      color: var(--accent-amber);
+      font-family: var(--font-mono);
+      font-size: 10.5px;
+      padding: 4px 8px;
+      cursor: pointer;
+    }
+
+    /* Inline Event Dividers */
+    .event-divider {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      margin: 4px 0;
+      font-size: 11px;
+      color: var(--text-muted);
+    }
+    .event-divider::before, .event-divider::after {
+      content: "";
+      flex: 1;
+      height: 1px;
+      background-color: var(--border-color);
+    }
+    .divider-content {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      background-color: var(--bg-surface);
+      border: 1px solid var(--border-color);
+      border-radius: 12px;
+      padding: 2px 9px;
+      font-size: 10.5px;
+    }
+    .divider-content.compaction { border-color: var(--accent-cyan); color: var(--accent-cyan); }
+    .divider-content.nudge { border-color: var(--accent-amber); color: var(--accent-amber); }
+
+    /* Step & Compaction Cards */
+    .step-card {
+      background-color: var(--bg-surface);
+      border: 1px solid var(--border-color);
+      border-radius: 6px;
+      padding: 8px;
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+    .step-card.compaction-callout {
+      border-color: var(--accent-cyan);
+      background-color: #39c5cf12;
+    }
+    .step-header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      font-size: 11px;
+      font-family: var(--font-mono);
+    }
+    .step-cmd {
+      background-color: var(--bg-base);
+      border: 1px solid var(--border-color);
+      border-radius: 4px;
+      padding: 6px;
+      font-family: var(--font-mono);
+      font-size: 11px;
+      white-space: pre-wrap;
+      word-break: break-all;
+      color: var(--accent-blue);
+    }
+    .step-out {
+      background-color: var(--bg-base);
+      border: 1px solid var(--border-color);
+      border-radius: 4px;
+      padding: 6px;
+      font-family: var(--font-mono);
+      font-size: 11px;
+      white-space: pre-wrap;
+      max-height: 240px;
+      overflow-y: auto;
+      color: var(--text-muted);
+    }
+    .thought-box {
+      font-style: italic;
+      color: var(--text-muted);
+      border-left: 2px solid var(--border-color);
+      padding-left: 6px;
+      font-size: 11.5px;
+      white-space: pre-wrap;
+    }
+
+    /* Diff View */
+    .diff-line {
+      font-family: var(--font-mono);
+      font-size: 11px;
+      white-space: pre-wrap;
+      padding: 1px 4px;
+    }
+    .diff-add { background-color: #3fb95020; color: var(--accent-green); }
+    .diff-del { background-color: #f8514920; color: var(--accent-red); }
+    .diff-hunk { background-color: #58a6ff18; color: var(--accent-cyan); font-weight: 600; }
+
+    /* Drawers / Modals */
+    .drawer-backdrop {
+      position: fixed;
+      inset: 0;
+      background-color: rgba(0, 0, 0, 0.58);
+      z-index: 100;
+      display: none;
+      align-items: center;
+      justify-content: center;
+      padding: 20px;
+    }
+    .drawer-backdrop.open { display: flex; }
+    .drawer-card {
+      background-color: var(--bg-panel);
+      border: 1px solid var(--border-color);
+      border-radius: 10px;
+      width: min(1140px, 95vw);
+      max-height: 86vh;
+      display: flex;
+      flex-direction: column;
+      overflow: hidden;
+      box-shadow: 0 18px 48px rgba(0, 0, 0, 0.45);
+    }
+    .drawer-head {
+      padding: 12px 16px;
+      background-color: var(--bg-surface);
+      border-bottom: 1px solid var(--border-color);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+    }
+    .drawer-body {
+      padding: 14px 16px;
+      overflow-y: auto;
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+    }
+
+    .story-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fill, minmax(460px, 1fr));
+      gap: 12px;
+    }
+    .story-card {
+      background-color: var(--bg-surface);
+      border: 1px solid var(--border-color);
+      border-radius: 8px;
+      padding: 12px;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+    .story-card.unavailable { opacity: 0.72; }
+    .story-card-head {
+      display: flex;
+      align-items: flex-start;
+      justify-content: space-between;
+      gap: 8px;
+    }
+    .story-title {
+      font-weight: 700;
+      font-size: 13.5px;
+      color: var(--text-heading);
+      line-height: 1.3;
+    }
+    .story-bullets {
+      margin-left: 16px;
+      font-size: 11.5px;
+      color: var(--text-muted);
+      display: flex;
+      flex-direction: column;
+      gap: 3px;
+    }
+
+    .filter-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+      gap: 8px;
+      align-items: end;
+      background-color: var(--bg-surface);
+      border: 1px solid var(--border-color);
+      border-radius: 6px;
+      padding: 10px;
+    }
+    .filter-field label {
+      display: block;
+      font-size: 10.5px;
+      color: var(--text-muted);
+      margin-bottom: 3px;
+      font-weight: 600;
+      text-transform: uppercase;
+    }
+    .browser-table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 11.5px;
+    }
+    .browser-table th {
+      text-align: left;
+      padding: 6px 8px;
+      background-color: var(--bg-surface);
+      border-bottom: 1px solid var(--border-color);
+      position: sticky;
+      top: 0;
+      font-size: 10.5px;
+      text-transform: uppercase;
+      color: var(--text-muted);
+    }
+    .browser-table td {
+      padding: 6px 8px;
+      border-bottom: 1px solid var(--border-color);
+      vertical-align: middle;
+    }
+    .browser-table tr:hover td {
+      background-color: var(--bg-hover);
+      cursor: pointer;
+    }
+
+    /* Bottom Scrubber & Controls */
+    footer.bottom-bar {
+      background-color: var(--bg-panel);
+      border-top: 1px solid var(--border-color);
+      padding: 8px 14px;
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+      flex-shrink: 0;
+    }
+    .scrubber-track {
+      width: 100%;
+      height: 22px;
+      position: relative;
+      background-color: var(--bg-surface);
+      border-radius: 4px;
+      border: 1px solid var(--border-color);
+      cursor: pointer;
+      display: flex;
+      align-items: center;
+    }
+    .scrubber-fill {
+      height: 100%;
+      background-color: #1f6feb33;
+      border-radius: 4px 0 0 4px;
+      pointer-events: none;
+    }
+    .scrubber-thumb {
+      position: absolute;
+      top: -2px;
+      bottom: -2px;
+      width: 12px;
+      background-color: var(--accent-blue);
+      border: 2px solid #fff;
+      border-radius: 3px;
+      transform: translateX(-50%);
+      pointer-events: none;
+      box-shadow: 0 0 6px rgba(0, 0, 0, 0.5);
+    }
+    .marker {
+      position: absolute;
+      top: 3px;
+      bottom: 3px;
+      width: 3px;
+      border-radius: 1px;
+      pointer-events: none;
+    }
+    .marker-msg { background-color: var(--accent-purple); }
+    .marker-held { background-color: var(--accent-amber); }
+    .marker-compaction { background-color: var(--accent-cyan); }
+    .marker-nudge { background-color: var(--accent-red); }
+    .marker-rollback { background-color: var(--accent-red); }
+    .marker-delm-timeout { background-color: var(--accent-orange); }
+
+    .controls-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      flex-wrap: wrap;
+    }
+    .transport-btns {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+    }
+    button.btn {
+      background-color: var(--bg-surface);
+      border: 1px solid var(--border-color);
+      color: var(--text-main);
+      border-radius: 5px;
+      padding: 4px 10px;
+      font-size: 11.5px;
+      font-family: inherit;
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      transition: all 0.12s ease;
+      white-space: nowrap;
+    }
+    button.btn:hover { background-color: var(--bg-hover); color: var(--text-heading); }
+    button.btn.primary { background-color: #1f6feb; color: #fff; border-color: #1f6feb; }
+    button.btn.primary:hover { background-color: #388bfd; }
+    button.btn.accent-story { border-color: var(--accent-purple); color: var(--accent-purple); }
+    button.btn.accent-story:hover { background-color: #bc8cff22; }
+    button.btn.accent-story.is-highlighted {
+      background-color: #bc8cff26;
+      border-color: var(--accent-purple);
+      color: var(--text-heading);
+      font-weight: 600;
+    }
+    button.btn:disabled { opacity: 0.45; cursor: not-allowed; }
+
+    .speed-select {
+      background-color: var(--bg-surface);
+      border: 1px solid var(--border-color);
+      color: var(--text-main);
+      border-radius: 4px;
+      padding: 3px 7px;
+      font-size: 11px;
+      outline: none;
+    }
+    .jump-moments {
+      display: flex;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 5px;
+      font-size: 11px;
+      color: var(--text-muted);
+    }
+    .jump-pill {
+      background-color: var(--bg-surface);
+      border: 1px solid var(--border-color);
+      padding: 2px 7px;
+      border-radius: 10px;
+      cursor: pointer;
+      user-select: none;
+      white-space: nowrap;
+    }
+    .jump-pill:hover { background-color: var(--bg-hover); color: var(--text-heading); }
+
+    .collapsible-spec {
+      background-color: var(--bg-base);
+      border: 1px solid var(--border-color);
+      border-radius: 4px;
+      padding: 6px;
+      font-size: 11px;
+      max-height: 120px;
+      overflow-y: auto;
+      white-space: pre-wrap;
+      font-family: var(--font-mono);
+      display: none;
+    }
+    .collapsible-spec.open { display: block; }
+  </style>
+  <script>window.__STATIC_SITE_CONFIG__ = {"dataDir":"data","replayManifest":{"coop-msa_v2-git-gemini-3-flash-flash-low-stepcounter:pillow_task:290:f3_f5":"replays/001_coop-msa_v2-git-gemini-3-flash-flash-low-stepcounter_pillow_task_290_f3_f5.json","coop-msa_v2-git-gemini-3-flash-flash-ref-low:pillow_task:290:f3_f5":"replays/002_coop-msa_v2-git-gemini-3-flash-flash-ref-low_pillow_task_290_f3_f5.json","coop-msa_v2-git-gemini-3-flash-flash-ref-allow-shared-code:dspy_task:8394:f3_f5":"replays/003_coop-msa_v2-git-gemini-3-flash-flash-ref-allow-shared-code_dspy_task_8394_f3_f5.json","coop-msa_v2-git-gemini-3-flash-flash-ref:dspy_task:8394:f3_f5":"replays/004_coop-msa_v2-git-gemini-3-flash-flash-ref_dspy_task_8394_f3_f5.json","coop-msa_v2-git-gemini-3-8-flash-flash-ref-collab-prompt:pallets_click_task:2068:f6_f7":"replays/005_coop-msa_v2-git-gemini-3-8-flash-flash-ref-collab-prompt_pallets_click_task_2068_f6_f7.json","coop-msa_v2-git-gemini-3-8-flash-flash-ref-announce-task:pallets_click_task:2068:f6_f7":"replays/006_coop-msa_v2-git-gemini-3-8-flash-flash-ref-announce-task_pallets_click_task_2068_f6_f7.json","coop-msa_v2-git-gemini-4-neon-flash-ref-shared-log-intents:pallets_click_task:2068:f6_f7":"replays/007_coop-msa_v2-git-gemini-4-neon-flash-ref-shared-log-intents_pallets_click_task_2068_f6_f7.json","coop-msa_v2-git-gemini-4-neon-flash-ref:pallets_click_task:2068:f6_f7":"replays/008_coop-msa_v2-git-gemini-4-neon-flash-ref_pallets_click_task_2068_f6_f7.json","coop-msa_v2-git-gemini-3-8-flash-team4_flash-ref-shared-log-intents:pallets_click_task:2068:f3_f8_f9_f10":"replays/009_coop-msa_v2-git-gemini-3-8-flash-team4_flash-ref-shared-log-intents_pallets_click_task_2068_f3_f8_f9_f10.json","coop-msa_v2-git-gemini-3-8-flash-team4_flash-ref:pallets_click_task:2068:f3_f8_f9_f10":"replays/010_coop-msa_v2-git-gemini-3-8-flash-team4_flash-ref_pallets_click_task_2068_f3_f8_f9_f10.json","coop-msa_v2-git-gemini-3-8-flash-team4_flash-ref-collab-prompt:pallets_click_task:2068:f1_f4_f8_f11":"replays/011_coop-msa_v2-git-gemini-3-8-flash-team4_flash-ref-collab-prompt_pallets_click_task_2068_f1_f4_f8_f11.json","solo-msa_v2-gemini-3-8-flash-team4_flash-ref:pallets_click_task:2068:f1_f4_f8_f11":"replays/012_solo-msa_v2-gemini-3-8-flash-team4_flash-ref_pallets_click_task_2068_f1_f4_f8_f11.json","coop-msa_v2-git-gemini-3-8-flash-team4_flash-ref-shared-log-factfail:typst_task:6554:f1_f5_f6_f10":"replays/013_coop-msa_v2-git-gemini-3-8-flash-team4_flash-ref-shared-log-factfail_typst_task_6554_f1_f5_f6_f10.json","coop-msa_v2-git-gemini-3-8-flash-team4_flash-ref-shared-log-intents:typst_task:6554:f1_f5_f6_f10":"replays/014_coop-msa_v2-git-gemini-3-8-flash-team4_flash-ref-shared-log-intents_typst_task_6554_f1_f5_f6_f10.json","flash-ref-delm-no-queue:typst_task:6554:f1_f9":"replays/015_flash-ref-delm-no-queue_typst_task_6554_f1_f9.json","flash-ref-delm:typst_task:6554:f1_f9":"replays/016_flash-ref-delm_typst_task_6554_f1_f9.json","team4-flash-ref-delm:go_chi_task:26:f1_f2_f3_f4":"replays/017_team4-flash-ref-delm_go_chi_task_26_f1_f2_f3_f4.json","coop-msa_v2-git-gemini-3-8-flash-team4_flash-ref-shared-log-intents:go_chi_task:26:f1_f2_f3_f4":"replays/018_coop-msa_v2-git-gemini-3-8-flash-team4_flash-ref-shared-log-intents_go_chi_task_26_f1_f2_f3_f4.json","coop-msa_v2-gemini-3-8-flash-flash-ref-storm:samuelcolvin_dirty_equals_task:43:f3_f7":"replays/019_coop-msa_v2-gemini-3-8-flash-flash-ref-storm_samuelcolvin_dirty_equals_task_43_f3_f7.json","coop-msa_v2-gemini-3-8-flash-flash-ref-storm-soft:samuelcolvin_dirty_equals_task:43:f3_f7":"replays/020_coop-msa_v2-gemini-3-8-flash-flash-ref-storm-soft_samuelcolvin_dirty_equals_task_43_f3_f7.json","coop-msa_v2-git-gemini-3-8-flash-team4_flash-ref:dspy_task:8587:f1_f2_f3_f5":"replays/021_coop-msa_v2-git-gemini-3-8-flash-team4_flash-ref_dspy_task_8587_f1_f2_f3_f5.json","coop-msa_v2-git-gemini-3-8-flash-team4_flash-ref-announce-task:dspy_task:8587:f1_f2_f3_f5":"replays/022_coop-msa_v2-git-gemini-3-8-flash-team4_flash-ref-announce-task_dspy_task_8587_f1_f2_f3_f5.json"},"openStoryHighlightsOnLoad":true};</script>
+</head>
+<body>
+
+  <!-- Top Navigation & Run Summary -->
+  <header class="top-bar">
+    <div class="bar-row">
+      <div class="brand">
+        <span class="brand-badge">CooperBench</span>
+        <span>Replay Studio</span>
+      </div>
+
+      <div class="nav-actions">
+        <button id="btnStoryHighlights" class="btn accent-story">Story Highlights (11)</button>
+        <button id="btnBrowseFilter" class="btn">Browse &amp; Filter</button>
+      </div>
+
+      <div class="pair-select-group">
+        <label for="pairSelect" style="color:var(--text-muted); font-size:11px; font-weight:600; white-space:nowrap;">TASK:</label>
+        <select id="pairSelect" class="select-input">
+          <option value="">Loading benchmark tasks...</option>
+        </select>
+      </div>
+
+      <div class="run-badges" id="runHeadlineBadges">
+        <span class="tag" id="badgeSetting">--</span>
+        <span class="tag blue" id="badgeTeamSize">n=2</span>
+        <span class="tag highlight" id="badgeModel">--</span>
+        <span class="tag" id="badgeRegime">--</span>
+        <span class="tag purple" id="badgeIntervention">--</span>
+        <span class="tag" id="badgeSource">local</span>
+        <span class="tag" id="badgeMerge">--</span>
+        <span class="tag" id="badgeDuration">--s</span>
+        <span class="tag" id="badgeCost">$0.00</span>
+        <span class="tag highlight" id="badgeCompactions" style="display:none;">0 comps</span>
+      </div>
+
+      <button id="themeToggle" class="btn" title="Toggle color theme">Theme: Dark</button>
+    </div>
+
+    <!-- Per-Feature Pass/Fail Strip -->
+    <div class="bar-row" id="featureStripRow" style="display:none;">
+      <div style="font-size:10.5px; font-weight:600; color:var(--text-muted); white-space:nowrap;">FEATURES:</div>
+      <div class="feature-strip-row" id="featurePillsContainer"></div>
+    </div>
+    <div class="inline-test-tail" id="inlineTestTail"></div>
+
+    <!-- Anomaly Banner -->
+    <div id="anomalyBannerContainer" style="display:none; flex-direction:column; gap:4px;"></div>
+
+    <!-- Active Story Strip -->
+    <div id="activeStoryStrip" class="banner-strip story" style="display:none;"></div>
+
+    <!-- Compare Runs Bar -->
+    <div class="bar-row" style="margin-top: 1px;">
+      <div style="font-size:11px; font-weight:600; color:var(--text-muted); white-space:nowrap;">COMPARE RUNS:</div>
+      <div class="pills-group" id="runPillsContainer"></div>
+    </div>
+
+    <!-- Side-by-Side Comparison Delta -->
+    <div id="compareDeltaStrip" class="banner-strip delta" style="display:none;"></div>
+  </header>
+
+  <!-- 4-Agent Synchronized Swimlane Strip -->
+  <section id="swimlanePanel" class="swimlane-panel">
+    <div class="swimlane-toolbar">
+      <div style="display:flex; align-items:center; gap:8px;">
+        <b style="color:var(--text-heading);">TEAM SWIMLANES</b>
+        <span id="swimlaneLegend" style="font-size:10.5px;">Click a lane to seek; pin any 2 agents to Left/Right or expand All 4.</span>
+      </div>
+      <div style="display:flex; align-items:center; gap:6px;">
+        <button id="btnToggleN4Layout" class="btn" style="padding:2px 8px; font-size:11px;">Layout: 2 Pinned + Center</button>
+        <button id="btnCollapseSwimlanes" class="btn" style="padding:2px 8px; font-size:11px;">Hide Lanes</button>
+      </div>
+    </div>
+    <div id="swimlaneRows" class="swimlane-rows"></div>
+  </section>
+
+  <!-- Dynamic Main Workspace -->
+  <main class="panes-container" id="mainPanesContainer"></main>
+
+  <!-- Bottom Timeline Scrubber & Transport Controls -->
+  <footer class="bottom-bar">
+    <div class="scrubber-track" id="scrubberTrack">
+      <div class="scrubber-fill" id="scrubberFill"></div>
+      <div class="scrubber-thumb" id="scrubberThumb" style="left: 0%;"></div>
+    </div>
+
+    <div class="controls-row">
+      <div class="transport-btns">
+        <button id="btnPrev" class="btn" title="Previous Frame (Left Arrow)">◀ Prev</button>
+        <button id="btnPlayPause" class="btn primary" title="Play / Pause (Space)">▶ Play</button>
+        <button id="btnNext" class="btn" title="Next Frame (Right Arrow)">Next ▶</button>
+        <span style="font-family:var(--font-mono); font-size:11px; margin-left:6px;" id="frameCounter">Frame 0 / 0</span>
+        <span style="font-family:var(--font-mono); font-size:10.5px; color:var(--text-muted);" id="frameEventDesc"></span>
+      </div>
+
+      <div class="jump-moments" id="jumpMomentsContainer"></div>
+
+      <div style="display:flex; align-items:center; gap:6px;">
+        <label for="speedSelect" style="color:var(--text-muted); font-size:11px;">Speed:</label>
+        <select id="speedSelect" class="speed-select">
+          <option value="0.5">0.5x</option>
+          <option value="1" selected>1.0x</option>
+          <option value="2">2.0x</option>
+          <option value="5">5.0x</option>
+          <option value="10">10.0x</option>
+        </select>
+      </div>
+    </div>
+  </footer>
+
+  <!-- Story Highlights Drawer/Modal -->
+  <div id="storyModalBackdrop" class="drawer-backdrop">
+    <div class="drawer-card">
+      <div class="drawer-head">
+        <div>
+          <div style="font-weight:700; font-size:15px; color:var(--text-heading);">Story Highlights (11 Curated Traces)</div>
+          <div style="font-size:11.5px; color:var(--text-muted);">Benchmark stories across compaction budgets, prompt norms, shared logs, DeLM boards, STORM OCC, n=4 scaling, and infra flakes.</div>
+        </div>
+        <button id="btnCloseStoryModal" class="btn">Close ×</button>
+      </div>
+      <div class="drawer-body">
+        <div id="storyGridContainer" class="story-grid"></div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Browse & Filter Drawer/Modal -->
+  <div id="browseModalBackdrop" class="drawer-backdrop">
+    <div class="drawer-card">
+      <div class="drawer-head">
+        <div>
+          <div style="font-weight:700; font-size:15px; color:var(--text-heading);">Browse &amp; Filter Runs and Task Groups</div>
+          <div style="font-size:11.5px; color:var(--text-muted);" id="browseSummaryText">Loading index...</div>
+        </div>
+        <button id="btnCloseBrowseModal" class="btn">Close ×</button>
+      </div>
+      <div class="drawer-body">
+        <div class="filter-grid">
+          <div class="filter-field">
+            <label for="filterModel">Model</label>
+            <select id="filterModel" class="select-input">
+              <option value="all">All</option>
+              <option value="3-flash">3-flash</option>
+              <option value="3.8-flash">3.8-flash</option>
+              <option value="4-neon">4-neon</option>
+              <option value="other">Other</option>
+            </select>
+          </div>
+          <div class="filter-field">
+            <label for="filterTeamSize">Team Size</label>
+            <select id="filterTeamSize" class="select-input">
+              <option value="all">All</option>
+              <option value="1">n=1 (Solo)</option>
+              <option value="2">n=2</option>
+              <option value="4">n=4</option>
+            </select>
+          </div>
+          <div class="filter-field">
+            <label for="filterIntervention">Intervention</label>
+            <select id="filterIntervention" class="select-input">
+              <option value="all">All</option>
+            </select>
+          </div>
+          <div class="filter-field">
+            <label for="filterOutcome">Outcome</label>
+            <select id="filterOutcome" class="select-input">
+              <option value="all">All</option>
+              <option value="passed">All Passed</option>
+              <option value="failed">Failed</option>
+              <option value="conflicts">Merge Conflicts</option>
+              <option value="identical">Identical Merge</option>
+              <option value="flake">Timeout Flake</option>
+            </select>
+          </div>
+          <div class="filter-field">
+            <label for="filterSource">Source</label>
+            <select id="filterSource" class="select-input">
+              <option value="all">All</option>
+              <option value="local">Local</option>
+              <option value="symlink">Shared Symlink</option>
+              <option value="extra">External / DeLM</option>
+            </select>
+          </div>
+          <div class="filter-field">
+            <label for="filterSearch">Search</label>
+            <input id="filterSearch" type="text" class="text-input" placeholder="repo, task id, features, run...">
+          </div>
+          <div class="filter-field" style="display:flex; align-items:center; gap:6px; padding-bottom:4px;">
+            <input id="filterShowShards" type="checkbox">
+            <label for="filterShowShards" style="margin:0; cursor:pointer;">Show shard runs</label>
+          </div>
+        </div>
+        <div style="overflow:auto; flex:1; border:1px solid var(--border-color); border-radius:6px;">
+          <table class="browser-table">
+            <thead>
+              <tr>
+                <th>Task (Repo / ID / Features)</th>
+                <th>Model</th>
+                <th>n</th>
+                <th>Intervention</th>
+                <th>Source</th>
+                <th>Outcome</th>
+                <th>Merge</th>
+                <th>Steps</th>
+                <th>Cost</th>
+                <th>Duration</th>
+              </tr>
+            </thead>
+            <tbody id="browseTableBody"></tbody>
+          </table>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    // Global State
+    let allPairs = [];
+    let allRuns = [];
+    let storyTraces = [];
+    let selectedPair = null;
+    let selectedRunName = null;
+    let compareRunName = null;
+    let activeStory = null;
+    let replayData = null;
+    const staticReplayCache = {};
+    let activeReplayRequestToken = 0;
+
+    let stepsByAgent = {};
+    let messagesById = {};
+    let currentFrameIndex = 0;
+    let isPlaying = false;
+    let playInterval = null;
+    let playSpeed = 1.0;
+
+    // Multi-agent UI view state
+    let pinnedLeftAgent = "agent1";
+    let pinnedRightAgent = "agent2";
+    let n4LayoutMode = "pinned"; // "pinned" | "all4"
+    let swimlanesCollapsed = false;
+    let activeTabByAgent = {};
+    let selectedFeatureTestFid = null;
+    let showSharedLogReads = true;
+    let collapseDelmTimeouts = true;
+    let expandDelmWaitGroups = false;
+
+    // DOM References
+    const pairSelect = document.getElementById("pairSelect");
+    const runPillsContainer = document.getElementById("runPillsContainer");
+    const mainPanesContainer = document.getElementById("mainPanesContainer");
+    const scrubberTrack = document.getElementById("scrubberTrack");
+    const scrubberFill = document.getElementById("scrubberFill");
+    const scrubberThumb = document.getElementById("scrubberThumb");
+    const frameCounter = document.getElementById("frameCounter");
+    const frameEventDesc = document.getElementById("frameEventDesc");
+    const btnPlayPause = document.getElementById("btnPlayPause");
+    const btnPrev = document.getElementById("btnPrev");
+    const btnNext = document.getElementById("btnNext");
+    const speedSelect = document.getElementById("speedSelect");
+
+    const storyModalBackdrop = document.getElementById("storyModalBackdrop");
+    const browseModalBackdrop = document.getElementById("browseModalBackdrop");
+
+    // Init
+    async function init() {
+      setupThemeToggle();
+      setupKeyboardControls();
+      setupScrubberEvents();
+      setupModalControls();
+      setupSwimlaneControls();
+      await fetchInitialData();
+    }
+
+    function applyInitialViewerData(pairs, runs, stories, options = {}) {
+      allPairs = Array.isArray(pairs) ? pairs : [];
+      allRuns = Array.isArray(runs) ? runs : [];
+      storyTraces = Array.isArray(stories) ? stories : [];
+
+      const storyBtn = document.getElementById("btnStoryHighlights");
+      if (storyBtn && storyTraces.length > 0) {
+        const availCount = storyTraces.filter(s => s && s.available).length;
+        storyBtn.textContent = availCount > 0
+          ? `Story Highlights (${availCount})`
+          : `Story Highlights (${storyTraces.length})`;
+        storyBtn.classList.toggle("is-highlighted", Boolean(options.highlightStories));
+      }
+
+      populateInterventionFilter();
+      renderStoryModal();
+      renderBrowseTable();
+
+      if (options.autoOpenFirstStory && storyTraces.length > 0) {
+        const firstAvailStory = storyTraces.find(s => s && s.available);
+        if (firstAvailStory) {
+          renderPairOptions(false);
+          if (openStoryTrace(firstAvailStory, false)) {
+            return;
+          }
+        }
+      }
+      renderPairOptions(true);
+    }
+
+    async function fetchInitialData() {
+      const bundle = window.__PRELOADED_REPLAY_BUNDLE__;
+      if (bundle && bundle.pairs) {
+        applyInitialViewerData(bundle.pairs, bundle.runs, bundle.story_traces);
+        return;
+      }
+
+      const staticCfg = window.__STATIC_SITE_CONFIG__;
+      if (staticCfg && staticCfg.dataDir) {
+        const dataDir = String(staticCfg.dataDir).replace(/\/+$/, "");
+        try {
+          const [idxRes, runsRes, storyRes] = await Promise.allSettled([
+            fetch(`${dataDir}/index.json`).then(r => (r.ok ? r.json() : [])),
+            fetch(`${dataDir}/runs.json`).then(r => (r.ok ? r.json() : [])),
+            fetch(`${dataDir}/story_traces.json`).then(r => (r.ok ? r.json() : [])),
+          ]);
+          applyInitialViewerData(
+            idxRes.status === "fulfilled" ? idxRes.value : [],
+            runsRes.status === "fulfilled" ? runsRes.value : [],
+            storyRes.status === "fulfilled" ? storyRes.value : [],
+            {
+              autoOpenFirstStory: Boolean(staticCfg.openStoryHighlightsOnLoad),
+              highlightStories: true,
+            }
+          );
+        } catch (err) {
+          console.error("Failed to initialize static site viewer:", err);
+          pairSelect.innerHTML = `<option>Error loading static index: ${escapeHtml(err.message)}</option>`;
+        }
+        return;
+      }
+
+      try {
+        const [idxRes, runsRes, storyRes] = await Promise.allSettled([
+          fetch("/api/index").then(r => (r.ok ? r.json() : [])),
+          fetch("/api/runs").then(r => (r.ok ? r.json() : [])),
+          fetch("/api/story-traces").then(r => (r.ok ? r.json() : [])),
+        ]);
+        applyInitialViewerData(
+          idxRes.status === "fulfilled" ? idxRes.value : [],
+          runsRes.status === "fulfilled" ? runsRes.value : [],
+          storyRes.status === "fulfilled" ? storyRes.value : []
+        );
+      } catch (err) {
+        console.error("Failed to initialize viewer:", err);
+        pairSelect.innerHTML = `<option>Error loading index: ${escapeHtml(err.message)}</option>`;
+      }
+    }
+
+    // Formatting Helpers
+    function escapeHtml(text) {
+      if (text === null || text === undefined) return "";
+      return String(text)
+        .replace(/&/g, "&amp;")
+        .replace(/</g, "&lt;")
+        .replace(/>/g, "&gt;")
+        .replace(/"/g, "&quot;")
+        .replace(/'/g, "&#039;");
+    }
+
+    function formatDisplayModel(rawModel) {
+      if (!rawModel) return "--";
+      return String(rawModel).replace(/^(vertex_ai|gemini)\//, "");
+    }
+
+    function formatShortModel(rawModel) {
+      const stripped = formatDisplayModel(rawModel);
+      if (stripped.includes("gemini-3.8-flash") || stripped.includes("gemini-3-8-flash")) return "3.8-flash";
+      if (stripped.includes("gemini-4-neon")) return "4-neon";
+      if (stripped.includes("gemini-3-flash") || stripped.includes("gemini-3.0-flash")) return "3-flash";
+      if (stripped.includes("gemini-3.1-flash-lite")) return "3.1-flash-lite";
+      return stripped || "--";
+    }
+
+    function modelBucket(rawModel) {
+      const shortM = formatShortModel(rawModel);
+      if (shortM === "3-flash") return "3-flash";
+      if (shortM === "3.8-flash") return "3.8-flash";
+      if (shortM === "4-neon") return "4-neon";
+      return "other";
+    }
+
+    function formatSettingLabel(setting, gitEnabled) {
+      const base = setting || "coop";
+      if (base === "solo") return "solo";
+      if (base === "coop") return gitEnabled === false ? "coop (no git)" : "coop --git";
+      if (base === "team") return gitEnabled ? "team --git" : "team";
+      return base;
+    }
+
+    function formatBudgetsSummary(budgets) {
+      if (!budgets) return "";
+      const parts = [];
+      if (budgets.compaction_token_trigger) {
+        parts.push(`${Math.round(budgets.compaction_token_trigger / 1000)}K`);
+      }
+      if (budgets.step_limit) parts.push(`${budgets.step_limit}s`);
+      if (budgets.thinking_level) parts.push(budgets.thinking_level);
+      return parts.join(" · ");
+    }
+
+    function formatCharsCompact(chars) {
+      if (!chars) return "0 chars";
+      if (chars >= 1000000) return `${(chars / 1000000).toFixed(2)}M chars`;
+      if (chars >= 1000) return `${(chars / 1000).toFixed(1)}K chars`;
+      return `${chars} chars`;
+    }
+
+    function getRunInterventionLabel(rName, rData) {
+      if (rData && rData.intervention_label) return rData.intervention_label;
+      if (rData && rData.intervention) return rData.intervention;
+      const flags = (rData && rData.config_flags) || {};
+      if (flags.shared_log) return flags.shared_log_taxonomy === "delm" ? "Shared Log (FACT/FAIL)" : "Shared Log (Intents)";
+      if (flags.delm) return flags.delm_prepopulate_queue === false ? "DeLM (No Queue)" : "DeLM";
+      if (flags.storm) return flags.storm_occ === false ? "STORM (Soft)" : "STORM (OCC)";
+      if (flags.announce_task_prompt && flags.allow_shared_code_prompt) return "Collab Prompt";
+      if (flags.allow_shared_code_prompt) return "Allow Shared Code";
+      if (flags.announce_task_prompt) return "Announce Task";
+      if (rName.includes("comm-combined") || (flags.delivery_timing && flags.message_threading && flags.message_intents)) return "Combined Arms";
+      if (flags.delivery_timing) return flags.delivery_boundary_mode === "periodic" ? "Periodic Delivery" : "Delivery Timing";
+      if (flags.message_threading) return "Threading";
+      if (flags.message_intents) return "Intent Tags";
+      return "Baseline";
+    }
+
+    function getAgentIndexNum(agentId) {
+      if (agentId === "solo") return 1;
+      const m = String(agentId || "").match(/(\d+)/);
+      return m ? parseInt(m[1], 10) : 1;
+    }
+
+    function getAgentColorVariant(agentId) {
+      const idx = ((getAgentIndexNum(agentId) - 1) % 4) + 1;
+      return `a${idx}`;
+    }
+
+    function getAgentColorCss(agentId) {
+      const v = getAgentColorVariant(agentId);
+      if (v === "a1") return "var(--accent-blue)";
+      if (v === "a2") return "var(--accent-purple)";
+      if (v === "a3") return "var(--accent-cyan)";
+      return "var(--accent-orange)";
+    }
+
+    function getPairFeatures(pair) {
+      if (!pair) return [];
+      if (Array.isArray(pair.features) && pair.features.length > 0) return pair.features;
+      const out = [];
+      if (pair.feature_a !== undefined && pair.feature_a !== null) out.push(pair.feature_a);
+      if (pair.feature_b !== undefined && pair.feature_b !== null) out.push(pair.feature_b);
+      return out;
+    }
+
+    function getFeaturesSlug(features) {
+      return (features || []).map(f => `f${f}`).join("_");
+    }
+
+    function getVisibleRunsForPair(pair) {
+      const showShards = document.getElementById("filterShowShards").checked;
+      const entries = Object.entries((pair && pair.runs) || {});
+      return entries.filter(([rName, rData]) => {
+        if (!showShards && rData && rData.is_shard && rName !== selectedRunName && rName !== compareRunName) {
+          return false;
+        }
+        return true;
+      });
+    }
+
+    function renderPairOptions(autoSelect = true) {
+      const prevPairId = selectedPair ? selectedPair.pair_id : null;
+      pairSelect.innerHTML = "";
+      allPairs.forEach((pair, idx) => {
+        const opt = document.createElement("option");
+        opt.value = idx;
+        const featsSlug = getFeaturesSlug(getPairFeatures(pair));
+        const visCount = getVisibleRunsForPair(pair).length;
+        const totalCount = Object.keys(pair.runs || {}).length;
+        const shownCount = visCount || totalCount;
+        opt.textContent = `${pair.repo} (#${pair.task_id} ${featsSlug}) — ${shownCount} run(s)`;
+        pairSelect.appendChild(opt);
+      });
+
+      if (autoSelect && allPairs.length > 0) {
+        let defaultIdx = prevPairId ? allPairs.findIndex(p => p.pair_id === prevPairId) : -1;
+        if (defaultIdx === -1) {
+          const click4Idx = allPairs.findIndex(p => p.repo === "pallets_click_task" && p.task_id === 2068 && getPairFeatures(p).length === 4);
+          const click2Idx = allPairs.findIndex(p => p.repo.includes("pallets_click") && p.task_id === 2068 && p.feature_a === 6 && p.feature_b === 7);
+          const fallbackIdx = allPairs.findIndex(p => (p.repo.includes("outlines") && p.task_id === 1655) || (p.repo.includes("chi") && p.task_id === 26));
+          defaultIdx = click4Idx !== -1 ? click4Idx : (click2Idx !== -1 ? click2Idx : (fallbackIdx !== -1 ? fallbackIdx : 0));
+        }
+        pairSelect.selectedIndex = defaultIdx;
+        selectPair(defaultIdx);
+      }
+    }
+
+    pairSelect.addEventListener("change", (e) => {
+      activeStory = null;
+      compareRunName = null;
+      selectPair(parseInt(e.target.value, 10));
+    });
+
+    function selectPair(idx, preferredRunName = null, preferredCompareName = null) {
+      selectedPair = allPairs[idx];
+      if (!selectedPair) return;
+      if (preferredCompareName !== undefined && preferredCompareName !== null) {
+        compareRunName = preferredCompareName;
+      }
+      renderRunPills(preferredRunName);
+    }
+
+    function interventionSortOrder(label) {
+      const order = {
+        "Baseline": 1,
+        "Baseline (No Step Counter)": 2,
+        "Announce Task": 3,
+        "Allow Shared Code": 4,
+        "Collab Prompt": 5,
+        "Delivery Timing": 6,
+        "Periodic Delivery": 7,
+        "Threading": 8,
+        "Intent Tags": 9,
+        "Comm Combined": 10,
+        "Combined Arms": 10,
+        "Shared Log (Intents)": 11,
+        "Shared Log (FACT/FAIL)": 12,
+        "DeLM": 13,
+        "DeLM (No Queue)": 14,
+        "STORM (OCC)": 15,
+        "STORM (Soft)": 16,
+        "Solo (1 agent)": 17,
+      };
+      return order[label] || 20;
+    }
+
+    function thinkingSortOrder(level) {
+      const map = { minimal: 1, low: 2, medium: 3, high: 4 };
+      return map[level || ""] || 5;
+    }
+
+    function renderRunPills(preferredRunName = null) {
+      runPillsContainer.innerHTML = "";
+      if (!selectedPair || !selectedPair.runs) return;
+
+      const visibleEntries = getVisibleRunsForPair(selectedPair);
+      const runKeys = visibleEntries.map(([k]) => k);
+      runKeys.sort((a, b) => {
+        const ra = selectedPair.runs[a] || {};
+        const rb = selectedPair.runs[b] || {};
+        const ma = formatShortModel(ra.model);
+        const mb = formatShortModel(rb.model);
+        if (ma !== mb) return ma.localeCompare(mb);
+
+        const ba = ra.budgets || {};
+        const bb = rb.budgets || {};
+        if ((ba.compaction_token_trigger || 0) !== (bb.compaction_token_trigger || 0)) {
+          return (ba.compaction_token_trigger || 0) - (bb.compaction_token_trigger || 0);
+        }
+        if ((ba.step_limit || 0) !== (bb.step_limit || 0)) return (ba.step_limit || 0) - (bb.step_limit || 0);
+        if (thinkingSortOrder(ba.thinking_level) !== thinkingSortOrder(bb.thinking_level)) {
+          return thinkingSortOrder(ba.thinking_level) - thinkingSortOrder(bb.thinking_level);
+        }
+        const ia = interventionSortOrder(getRunInterventionLabel(a, ra));
+        const ib = interventionSortOrder(getRunInterventionLabel(b, rb));
+        if (ia !== ib) return ia - ib;
+        return a.localeCompare(b);
+      });
+
+      const sigCounts = {};
+      const metaMap = {};
+      runKeys.forEach(rName => {
+        const rData = selectedPair.runs[rName] || {};
+        const label = getRunInterventionLabel(rName, rData);
+        const regimeParts = [];
+        const sm = formatShortModel(rData.model);
+        if (sm && sm !== "--") regimeParts.push(sm);
+        if (rData.team_size && rData.team_size !== 2) regimeParts.push(`n=${rData.team_size}`);
+        const bs = formatBudgetsSummary(rData.budgets);
+        if (bs) regimeParts.push(bs);
+        const regime = regimeParts.join(" · ");
+        const src = rData.source_kind && rData.source_kind !== "local" ? rData.source_label : "";
+        const sig = `${label}||${regime}||${src}`;
+        sigCounts[sig] = (sigCounts[sig] || 0) + 1;
+        metaMap[rName] = { label, regime, src, sig };
+      });
+
+      const seen = {};
+      runKeys.forEach(rName => {
+        const rData = selectedPair.runs[rName] || {};
+        const meta = metaMap[rName];
+        let label = meta.label;
+        if (sigCounts[meta.sig] > 1) {
+          seen[meta.sig] = (seen[meta.sig] || 0) + 1;
+          const rm = rName.match(/-(r\d+)$/);
+          label = `${label} (${rm ? rm[1] : `#${seen[meta.sig]}`})`;
+        }
+
+        const pill = document.createElement("div");
+        pill.className = "run-pill";
+        if (rName === compareRunName) pill.classList.add("compare-target");
+        pill.dataset.runName = rName;
+        pill.title = `${rName} (${meta.regime || "default"})`;
+
+        const dot = document.createElement("span");
+        const passed = rData.all_passed !== undefined ? rData.all_passed : rData.both_passed;
+        dot.className = `status-dot ${passed ? "passed" : "failed"}`;
+        pill.appendChild(dot);
+
+        const labelSpan = document.createElement("span");
+        labelSpan.textContent = label;
+        pill.appendChild(labelSpan);
+
+        if (meta.regime) {
+          const reg = document.createElement("span");
+          reg.className = "regime-chip";
+          reg.textContent = meta.regime;
+          pill.appendChild(reg);
+        }
+        if (meta.src) {
+          const srcSpan = document.createElement("span");
+          srcSpan.className = "regime-chip";
+          srcSpan.style.borderColor = "var(--accent-cyan)";
+          srcSpan.textContent = meta.src;
+          pill.appendChild(srcSpan);
+        }
+
+        const nFeat = rData.n_features || getPairFeatures(selectedPair).length;
+        const nPass = rData.n_passed !== undefined ? rData.n_passed : (passed ? nFeat : 0);
+        const sub = document.createElement("span");
+        sub.className = "badge-sub";
+        const actLabel = rData.intervention && rData.intervention.includes("delm") ? "board" : `${rData.messages_sent || 0} msgs`;
+        sub.textContent = `${nPass}/${nFeat} ${rData.merge_status || "unknown"}, ${actLabel}`;
+        pill.appendChild(sub);
+
+        const vsBtn = document.createElement("button");
+        vsBtn.className = `vs-mini-btn ${rName === compareRunName ? "active" : ""}`;
+        vsBtn.textContent = "vs";
+        vsBtn.title = "Compare side-by-side metrics against active run";
+        vsBtn.addEventListener("click", (ev) => {
+          ev.stopPropagation();
+          compareRunName = compareRunName === rName ? null : rName;
+          updatePillStates();
+          renderCompareDelta();
+        });
+        pill.appendChild(vsBtn);
+
+        pill.addEventListener("click", () => {
+          selectedRunName = rName;
+          updatePillStates();
+          loadReplay(rName);
+        });
+        runPillsContainer.appendChild(pill);
+      });
+
+      if (runKeys.length > 0) {
+        const bestRun =
+          (preferredRunName && runKeys.includes(preferredRunName) ? preferredRunName : null) ||
+          (selectedRunName && runKeys.includes(selectedRunName) ? selectedRunName : null) ||
+          runKeys.find(r => r.includes("shared-log-intents")) ||
+          runKeys.find(r => r.includes("ref-comm-combined")) ||
+          runKeys.find(r => r.includes("delivery-timing")) ||
+          runKeys[0];
+        selectedRunName = bestRun;
+        updatePillStates();
+        loadReplay(bestRun);
+      }
+    }
+
+    function updatePillStates() {
+      document.querySelectorAll(".run-pill").forEach(p => {
+        const rn = p.dataset.runName;
+        p.classList.toggle("active", rn === selectedRunName);
+        p.classList.toggle("compare-target", rn === compareRunName);
+        const btn = p.querySelector(".vs-mini-btn");
+        if (btn) btn.classList.toggle("active", rn === compareRunName);
+      });
+    }
+
+    // Replay Loading & Lookups
+    async function loadReplay(runName) {
+      if (!selectedPair) return;
+      const reqToken = ++activeReplayRequestToken;
+      selectedRunName = runName;
+      selectedFeatureTestFid = null;
+      document.getElementById("inlineTestTail").classList.remove("open");
+      pause();
+
+      const feats = getPairFeatures(selectedPair);
+      const featSlug = getFeaturesSlug(feats);
+      const pairKey = `${runName}:${selectedPair.repo}:${selectedPair.task_id}:${featSlug}`;
+
+      const bundle = window.__PRELOADED_REPLAY_BUNDLE__;
+      if (bundle && bundle.replays && bundle.replays[pairKey]) {
+        onReplayLoaded(bundle.replays[pairKey]);
+        return;
+      }
+
+      const staticCfg = window.__STATIC_SITE_CONFIG__;
+      if (staticCfg && staticCfg.dataDir) {
+        if (staticReplayCache[pairKey]) {
+          onReplayLoaded(staticReplayCache[pairKey]);
+          return;
+        }
+        const manifest = staticCfg.replayManifest || {};
+        const relPath = manifest[pairKey];
+        if (!relPath) {
+          console.error("Replay not found in static manifest:", pairKey);
+          return;
+        }
+        const dataDir = String(staticCfg.dataDir).replace(/\/+$/, "");
+        const cleanRel = String(relPath).replace(/^\/+/, "");
+        try {
+          const resp = await fetch(`${dataDir}/${cleanRel}`);
+          if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+          const data = await resp.json();
+          if (reqToken !== activeReplayRequestToken) return;
+          staticReplayCache[pairKey] = data;
+          onReplayLoaded(data);
+        } catch (err) {
+          console.error("Failed to load static replay:", err);
+        }
+        return;
+      }
+
+      const url = `/api/replay?run=${encodeURIComponent(runName)}&repo=${encodeURIComponent(selectedPair.repo)}&task=${selectedPair.task_id}&features=${encodeURIComponent(feats.join(","))}`;
+      try {
+        const resp = await fetch(url);
+        if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+        const data = await resp.json();
+        if (reqToken !== activeReplayRequestToken) return;
+        onReplayLoaded(data);
+      } catch (err) {
+        console.error("Failed to load replay:", err);
+      }
+    }
+
+    function hydrateDeltaTimeline(data) {
+      if (!data || data.timeline_encoding !== "delta_v1" || data._hydrated) {
+        return data;
+      }
+      const timeline = Array.isArray(data.timeline) ? data.timeline : [];
+      const msgMap = new Map();
+      const threadMap = new Map();
+      let lastMsgs = [];
+      let lastThreads = [];
+
+      for (let i = 0; i < timeline.length; i += 1) {
+        const frame = timeline[i];
+        if (!frame || !frame.center) continue;
+        const center = frame.center;
+
+        if (Array.isArray(center.messages_delta) && center.messages_delta.length > 0) {
+          for (const item of center.messages_delta) {
+            if (!item || item.id === undefined) continue;
+            msgMap.set(item.id, { id: item.id, live_status: item.live_status });
+          }
+          lastMsgs = Array.from(msgMap.values());
+        }
+        if (!Array.isArray(center.messages)) {
+          center.messages = lastMsgs;
+        } else {
+          for (const item of center.messages) {
+            if (item && item.id !== undefined) {
+              msgMap.set(item.id, { id: item.id, live_status: item.live_status });
+            }
+          }
+          lastMsgs = center.messages;
+        }
+
+        if (Array.isArray(center.threads_delta) && center.threads_delta.length > 0) {
+          for (const t of center.threads_delta) {
+            if (!t || t.thread_id === undefined) continue;
+            threadMap.set(t.thread_id, { ...t });
+          }
+          lastThreads = Array.from(threadMap.values());
+        }
+        if (!Array.isArray(center.threads)) {
+          center.threads = lastThreads;
+        } else {
+          for (const t of center.threads) {
+            if (t && t.thread_id !== undefined) {
+              threadMap.set(t.thread_id, { ...t });
+            }
+          }
+          lastThreads = center.threads;
+        }
+      }
+
+      data._hydrated = true;
+      return data;
+    }
+
+    function onReplayLoaded(data) {
+      hydrateDeltaTimeline(data);
+      replayData = data;
+      prepareReplayLookups();
+      const agentIds = getReplayAgentIds();
+      pinnedLeftAgent = agentIds[0] || "agent1";
+      pinnedRightAgent = agentIds[1] || agentIds[0] || "agent2";
+      activeTabByAgent = {};
+      agentIds.forEach(aid => { activeTabByAgent[aid] = "live"; });
+      expandDelmWaitGroups = false;
+      collapseDelmTimeouts = Boolean(replayData.delm && replayData.delm.waits_total > 20);
+
+      currentFrameIndex = 0;
+      renderReplayMeta();
+      renderFeatureStrip();
+      renderAnomalyBanner();
+      renderActiveStoryStrip();
+      renderCompareDelta();
+      renderSwimlanes();
+      buildPanesLayout();
+      renderMarkers();
+      renderJumpMoments();
+      renderFrame(0);
+    }
+
+    function getReplayAgentIds() {
+      if (!replayData) return ["agent1", "agent2"];
+      if (Array.isArray(replayData.agent_ids) && replayData.agent_ids.length > 0) return replayData.agent_ids;
+      return Object.keys(replayData.steps || { agent1: [], agent2: [] });
+    }
+
+    function prepareReplayLookups() {
+      stepsByAgent = {};
+      messagesById = {};
+      if (!replayData) return;
+      getReplayAgentIds().forEach(aid => {
+        stepsByAgent[aid] = {};
+        const arr = (replayData.steps && replayData.steps[aid]) || [];
+        arr.forEach(s => { stepsByAgent[aid][s.step_number] = s; });
+      });
+      (replayData.messages || []).forEach(m => { messagesById[m.id] = m; });
+    }
+
+    function resolveAgentState(agentId, agentFrame) {
+      const stepNum = (agentFrame && agentFrame.step) || 0;
+      const stepObj = (stepsByAgent[agentId] && stepsByAgent[agentId][stepNum]) || null;
+      const heldInbox = (agentFrame && agentFrame.held_inbox)
+        ? agentFrame.held_inbox
+        : ((agentFrame && agentFrame.held_ids) || []).map(id => messagesById[id]).filter(Boolean);
+      return {
+        step: stepNum,
+        action_phase: stepObj ? stepObj.action_phase : ((agentFrame && agentFrame.action_phase) || "none"),
+        command: stepObj ? stepObj.command : ((agentFrame && agentFrame.command) || null),
+        thought: stepObj ? stepObj.thought : ((agentFrame && agentFrame.thought) || null),
+        output: stepObj ? stepObj.output : ((agentFrame && agentFrame.output) || null),
+        returncode: stepObj ? stepObj.returncode : (agentFrame && agentFrame.returncode !== undefined ? agentFrame.returncode : null),
+        tokens: stepObj ? ((stepObj.prompt_tokens || 0) + (stepObj.completion_tokens || 0)) : ((agentFrame && agentFrame.tokens) || 0),
+        compactions: (agentFrame && agentFrame.compactions) || 0,
+        held_inbox: heldInbox,
+      };
+    }
+
+    function getFrameAgentMap(frame) {
+      if (frame && frame.agents) return frame.agents;
+      const out = {};
+      if (frame && frame.agent1) out.agent1 = frame.agent1;
+      if (frame && frame.agent2) out.agent2 = frame.agent2;
+      return out;
+    }
+
+    // Header Badges, Feature Strip, Anomalies, Story Strip, Compare Delta
+    function renderReplayMeta() {
+      if (!replayData) return;
+      const res = replayData.result || {};
+      const dur = Number(res.duration_seconds || res.total_duration_seconds || res.wall_time || 0).toFixed(1);
+      const cost = Number(res.total_cost || 0).toFixed(3);
+      const settingVal = replayData.setting || res.setting || "coop";
+      const gitEnabled = replayData.git_enabled !== undefined ? replayData.git_enabled : true;
+
+      document.getElementById("badgeSetting").textContent = formatSettingLabel(settingVal, gitEnabled);
+      document.getElementById("badgeTeamSize").textContent = `n=${replayData.team_size || getReplayAgentIds().length}`;
+      document.getElementById("badgeModel").textContent = formatDisplayModel(replayData.model);
+      document.getElementById("badgeRegime").textContent = formatBudgetsSummary(replayData.budgets) || "--";
+      document.getElementById("badgeIntervention").textContent = replayData.intervention_label || replayData.intervention || "Baseline";
+
+      const srcBadge = document.getElementById("badgeSource");
+      const srcLabel = replayData.source_label || replayData.source_kind || "local";
+      srcBadge.textContent = srcLabel;
+      srcBadge.className = `tag ${replayData.source_kind === "extra" ? "highlight" : ""}`;
+
+      const evSum = replayData.eval_summary || {};
+      const mergeStatus = evSum.merge_status || (replayData.eval && replayData.eval.merge && replayData.eval.merge.status) || "unknown";
+      const mergeBadge = document.getElementById("badgeMerge");
+      mergeBadge.textContent = `merge: ${mergeStatus}`;
+      mergeBadge.className = `tag ${mergeStatus === "conflicts" ? "danger" : (mergeStatus === "identical" ? "warning" : "success")}`;
+
+      document.getElementById("badgeDuration").textContent = `${dur}s`;
+      document.getElementById("badgeCost").textContent = `$${cost}`;
+
+      const totalComps = getReplayAgentIds().reduce((acc, aid) => acc + ((replayData.compactions && replayData.compactions[aid]) || []).length, 0);
+      const compBadge = document.getElementById("badgeCompactions");
+      if (totalComps > 0) {
+        compBadge.style.display = "inline-flex";
+        compBadge.textContent = `${totalComps} comp${totalComps === 1 ? "" : "s"}`;
+      } else {
+        compBadge.style.display = "none";
+      }
+    }
+
+    function getRawEvalFeatureData(fid) {
+      const rawEval = (replayData && replayData.eval) || {};
+      const rawFr = rawEval.feature_results;
+      if (Array.isArray(rawFr)) {
+        const hit = rawFr.find(item => item && Number(item.feature_id) === Number(fid));
+        if (hit) return hit;
+      } else if (rawFr && typeof rawFr === "object") {
+        const hit = rawFr[String(fid)] || rawFr[`feature${fid}`];
+        if (hit) return hit;
+      }
+      for (const k of ["feature1", "feature2", "feature3", "feature4"]) {
+        if (rawEval[k] && Number(rawEval[k].feature_id) === Number(fid)) return rawEval[k];
+      }
+      return {};
+    }
+
+    function renderFeatureStrip() {
+      const row = document.getElementById("featureStripRow");
+      const cont = document.getElementById("featurePillsContainer");
+      cont.innerHTML = "";
+      const evSum = (replayData && replayData.eval_summary) || {};
+      const fr = evSum.feature_results || [];
+      if (fr.length === 0) {
+        row.style.display = "none";
+        return;
+      }
+      row.style.display = "flex";
+      fr.forEach(item => {
+        const pill = document.createElement("button");
+        pill.className = `feature-pill ${item.passed ? "pass" : "fail"} ${selectedFeatureTestFid === item.feature_id ? "selected" : ""}`;
+        pill.textContent = `f${item.feature_id} ${item.passed ? "PASS" : "FAIL"}`;
+        pill.title = "Click to inspect feature test output";
+        pill.addEventListener("click", () => {
+          selectedFeatureTestFid = selectedFeatureTestFid === item.feature_id ? null : item.feature_id;
+          renderFeatureStrip();
+          renderInlineTestTail();
+        });
+        cont.appendChild(pill);
+      });
+      renderInlineTestTail();
+    }
+
+    function renderInlineTestTail() {
+      const box = document.getElementById("inlineTestTail");
+      if (selectedFeatureTestFid === null || !replayData) {
+        box.classList.remove("open");
+        box.innerHTML = "";
+        return;
+      }
+      const evSum = replayData.eval_summary || {};
+      const item = (evSum.feature_results || []).find(r => r.feature_id === selectedFeatureTestFid);
+      const raw = getRawEvalFeatureData(selectedFeatureTestFid);
+      if (!item) {
+        box.classList.remove("open");
+        return;
+      }
+      const testsPassed = raw.tests_passed !== undefined ? raw.tests_passed : "--";
+      const testsFailed = raw.tests_failed !== undefined ? raw.tests_failed : "--";
+      const exitCode = raw.exit_code !== undefined ? raw.exit_code : "--";
+      const tailFull = String(raw.test_output_tail || raw.test_output || item.test_output || "(no test output captured)");
+      const tailLines = tailFull.split("\n");
+      const tailText = tailLines.length > 180 ? `... (${tailLines.length - 180} earlier lines omitted)\n${tailLines.slice(-180).join("\n")}` : tailFull;
+
+      box.classList.add("open");
+      box.innerHTML = `
+        <div style="display:flex; align-items:center; justify-content:space-between; gap:8px; flex-wrap:wrap;">
+          <div>
+            <b>Feature f${item.feature_id}</b>
+            <span class="tag ${item.passed ? "success" : "danger"}">${item.passed ? "PASS" : "FAIL"}</span>
+            <span class="tag">tests_passed=${escapeHtml(testsPassed)}</span>
+            <span class="tag">tests_failed=${escapeHtml(testsFailed)}</span>
+            <span class="tag">exit_code=${escapeHtml(exitCode)}</span>
+            ${item.error ? `<span class="tag danger">error: ${escapeHtml(item.error)}</span>` : ""}
+          </div>
+          <button class="btn" style="padding:2px 7px; font-size:10px;" onclick="closeTestTail()">Close ×</button>
+        </div>
+        <pre>${escapeHtml(tailText)}</pre>
+      `;
+    }
+
+    function closeTestTail() {
+      selectedFeatureTestFid = null;
+      renderFeatureStrip();
+    }
+
+    function renderAnomalyBanner() {
+      const cont = document.getElementById("anomalyBannerContainer");
+      cont.innerHTML = "";
+      const anomalies = (replayData && replayData.anomalies) || [];
+      if (anomalies.length === 0) {
+        cont.style.display = "none";
+        return;
+      }
+      cont.style.display = "flex";
+      anomalies.forEach(a => {
+        const div = document.createElement("div");
+        div.className = `banner-strip ${a.severity === "danger" ? "danger" : "warning"}`;
+        const textDiv = document.createElement("div");
+        textDiv.innerHTML = `<b>[${escapeHtml(a.label)}]</b> ${escapeHtml(a.details)}`;
+        div.appendChild(textDiv);
+        if (a.agent_id && a.step) {
+          const btn = document.createElement("button");
+          btn.className = "btn";
+          btn.textContent = `Jump to ${a.agent_id} Step ${a.step}`;
+          btn.addEventListener("click", () => jumpToAgentStep(a.agent_id, a.step));
+          div.appendChild(btn);
+        }
+        cont.appendChild(div);
+      });
+    }
+
+    function renderActiveStoryStrip() {
+      const strip = document.getElementById("activeStoryStrip");
+      if (!activeStory) {
+        strip.style.display = "none";
+        strip.innerHTML = "";
+        return;
+      }
+      strip.style.display = "flex";
+      const recEntries = Object.entries(activeStory.recommended_steps || {});
+      const jumpButtonsHtml = recEntries.flatMap(([aid, steps]) =>
+        (steps || []).map(st => `<button class="step-jump-chip" onclick="jumpToAgentStep('${escapeHtml(aid)}', ${Number(st)})">${escapeHtml(aid)}:${Number(st)}</button>`)
+      ).join("");
+
+      const cmpName = activeStory.compare_run_name;
+      const canSwitch = cmpName && selectedPair && selectedPair.runs && selectedPair.runs[cmpName];
+      const bulletsHtml = (activeStory.what_to_look_at || []).map(b => `<li>${escapeHtml(b)}</li>`).join("");
+
+      strip.innerHTML = `
+        <div style="display:flex; align-items:center; justify-content:space-between; gap:8px; flex-wrap:wrap;">
+          <div style="display:flex; align-items:center; gap:6px; flex-wrap:wrap;">
+            <span class="tag purple">STORY #${activeStory.order}: ${escapeHtml(activeStory.story_beat)}</span>
+            <b style="color:var(--text-heading);">${escapeHtml(activeStory.title)}</b>
+          </div>
+          <div style="display:flex; align-items:center; gap:6px;">
+            <button class="btn accent-story" style="padding:2px 8px; font-size:11px;" onclick="openStoryHighlightsModal()">All Stories (${storyTraces.length})</button>
+            ${canSwitch ? `<button class="btn primary" style="padding:2px 8px; font-size:11px;" onclick="switchToCompareRun()">Switch to Compare Run</button>` : ""}
+            <button class="btn" style="padding:2px 7px; font-size:10.5px;" onclick="dismissStoryStrip()">Hide ×</button>
+          </div>
+        </div>
+        <div style="font-size:11.5px; color:var(--text-main);">${escapeHtml(activeStory.why_interesting)}</div>
+        ${bulletsHtml ? `<ul class="story-bullets">${bulletsHtml}</ul>` : ""}
+        ${jumpButtonsHtml ? `<div class="step-jump-chips"><span style="font-size:10.5px; color:var(--text-muted); font-weight:600;">KEY STEPS:</span>${jumpButtonsHtml}</div>` : ""}
+      `;
+    }
+
+    function openStoryHighlightsModal() {
+      renderStoryModal();
+      storyModalBackdrop.classList.add("open");
+    }
+
+    function dismissStoryStrip() {
+      activeStory = null;
+      renderActiveStoryStrip();
+    }
+
+    function switchToCompareRun() {
+      if (!activeStory || !activeStory.compare_run_name) return;
+      const prevRun = selectedRunName;
+      const target = activeStory.compare_run_name;
+      if (selectedPair && selectedPair.runs && selectedPair.runs[target]) {
+        compareRunName = prevRun !== target ? prevRun : null;
+        selectedRunName = target;
+        updatePillStates();
+        loadReplay(target);
+      }
+    }
+
+    function renderCompareDelta() {
+      const strip = document.getElementById("compareDeltaStrip");
+      if (!compareRunName || !selectedPair || !selectedPair.runs || !selectedPair.runs[compareRunName] || compareRunName === selectedRunName) {
+        strip.style.display = "none";
+        strip.innerHTML = "";
+        return;
+      }
+      const act = selectedPair.runs[selectedRunName] || {};
+      const cmp = selectedPair.runs[compareRunName] || {};
+      const fmtRunMetric = (rName, rData) => {
+        const nf = rData.n_features || getPairFeatures(selectedPair).length;
+        const ok = rData.all_passed !== undefined ? rData.all_passed : rData.both_passed;
+        const np = rData.n_passed !== undefined ? rData.n_passed : (ok ? nf : 0);
+        const label = getRunInterventionLabel(rName, rData);
+        const cls = ok ? "success" : "danger";
+        return `
+          <span class="tag ${cls}">${escapeHtml(label)}: ${np}/${nf} ${ok ? "PASS" : "FAIL"}</span>
+          <span>merge=${escapeHtml(rData.merge_status || "unknown")}</span>
+          <span>steps=${rData.steps_total || 0}</span>
+          <span>dur=${Number(rData.duration_seconds || 0).toFixed(1)}s</span>
+          <span>cost=$${Number(rData.cost_usd || 0).toFixed(2)}</span>
+          <span>msgs=${rData.messages_sent || 0}</span>
+        `;
+      };
+
+      strip.style.display = "flex";
+      strip.innerHTML = `
+        <div style="display:flex; align-items:center; flex-wrap:wrap; gap:8px;">
+          <b>ACTIVE:</b> ${fmtRunMetric(selectedRunName, act)}
+          <span style="color:var(--accent-orange); font-weight:700;">VS</span>
+          <b>COMPARE:</b> ${fmtRunMetric(compareRunName, cmp)}
+        </div>
+        <div style="display:flex; align-items:center; gap:5px;">
+          <button class="btn" style="padding:2px 8px; font-size:10.5px;" onclick="swapActiveAndCompare()">Swap</button>
+          <button class="btn" style="padding:2px 7px; font-size:10.5px;" onclick="clearCompareRun()">Close ×</button>
+        </div>
+      `;
+    }
+
+    function swapActiveAndCompare() {
+      if (!compareRunName || !selectedRunName) return;
+      const oldActive = selectedRunName;
+      const newActive = compareRunName;
+      compareRunName = oldActive;
+      selectedRunName = newActive;
+      updatePillStates();
+      loadReplay(newActive);
+    }
+
+    function clearCompareRun() {
+      compareRunName = null;
+      updatePillStates();
+      renderCompareDelta();
+    }
+
+    // 4-Agent Synchronized Swimlanes
+    function setupSwimlaneControls() {
+      document.getElementById("btnToggleN4Layout").addEventListener("click", () => {
+        n4LayoutMode = n4LayoutMode === "pinned" ? "all4" : "pinned";
+        document.getElementById("btnToggleN4Layout").textContent =
+          n4LayoutMode === "pinned" ? "Layout: 2 Pinned + Center" : "Layout: All 4 + Center";
+        buildPanesLayout();
+        renderFrame(currentFrameIndex);
+      });
+      document.getElementById("btnCollapseSwimlanes").addEventListener("click", () => {
+        swimlanesCollapsed = !swimlanesCollapsed;
+        document.getElementById("swimlaneRows").classList.toggle("collapsed", swimlanesCollapsed);
+        document.getElementById("btnCollapseSwimlanes").textContent = swimlanesCollapsed ? "Show Lanes" : "Hide Lanes";
+      });
+    }
+
+    function renderSwimlanes() {
+      const panel = document.getElementById("swimlanePanel");
+      const rowsEl = document.getElementById("swimlaneRows");
+      const agentIds = getReplayAgentIds();
+      if (!replayData || agentIds.length < 3) {
+        panel.classList.remove("open");
+        rowsEl.innerHTML = "";
+        return;
+      }
+
+      panel.classList.add("open");
+      document.getElementById("btnToggleN4Layout").textContent =
+        n4LayoutMode === "pinned" ? "Layout: 2 Pinned + Center" : "Layout: All 4 + Center";
+      rowsEl.classList.toggle("collapsed", swimlanesCollapsed);
+      rowsEl.innerHTML = "";
+
+      const timeline = replayData.timeline || [];
+      const totalFrames = timeline.length;
+      const frByFid = {};
+      ((replayData.eval_summary && replayData.eval_summary.feature_results) || []).forEach(fr => {
+        frByFid[Number(fr.feature_id)] = fr;
+      });
+      const anomSet = new Set(
+        (replayData.anomalies || []).filter(a => a.agent_id).map(a => `${a.agent_id}:${a.step}`)
+      );
+
+      agentIds.forEach(aid => {
+        const meta = (replayData.agents_meta && replayData.agents_meta[aid]) || {};
+        const fid = meta.feature_id;
+        const fr = fid !== null && fid !== undefined ? frByFid[Number(fid)] : null;
+        const passed = fr ? fr.passed : null;
+        const totalSteps = (replayData.steps && replayData.steps[aid] && replayData.steps[aid].length) || meta.steps || 0;
+        const compCount = ((replayData.compactions && replayData.compactions[aid]) || []).length;
+        const variant = getAgentColorVariant(aid);
+
+        const row = document.createElement("div");
+        row.className = "swimlane-row";
+        row.dataset.agentId = aid;
+
+        const metaDiv = document.createElement("div");
+        metaDiv.className = "swimlane-meta";
+        metaDiv.innerHTML = `
+          <span class="agent-pill agent-pill-${variant}">${escapeHtml(aid)}</span>
+          ${fid !== null && fid !== undefined ? `<span class="regime-chip">f${fid}</span>` : ""}
+          ${passed !== null ? `<span class="tag ${passed ? "success" : "danger"}" style="padding:0 4px; font-size:9.5px;">${passed ? "✓" : "✕"}</span>` : ""}
+          <span class="swim-step" style="font-size:10px; color:var(--text-muted);">0/${totalSteps}</span>
+          ${compCount > 0 ? `<span class="tag highlight" style="padding:0 4px; font-size:9.5px;">${compCount}c</span>` : ""}
+        `;
+
+        const track = document.createElement("div");
+        track.className = "swimlane-track";
+        if (totalFrames > 1) {
+          timeline.forEach((frame, fIdx) => {
+            const isAgentEvent = frame.agent === aid;
+            let tickColor = null;
+            if (isAgentEvent && frame.kind === "compaction") tickColor = "var(--accent-cyan)";
+            else if (isAgentEvent && (frame.kind === "msg_sent" || frame.kind === "shared_log_post")) tickColor = "var(--accent-purple)";
+            else if (isAgentEvent && frame.kind === "shared_log_read") tickColor = "var(--accent-amber)";
+            else if (isAgentEvent && frame.kind === "delm_event") {
+              const d = frame.center && frame.center.active_delm_event;
+              tickColor = d && d.woke_by === "timeout" ? "var(--accent-orange)" : "var(--accent-blue)";
+            } else if (isAgentEvent && frame.kind === "storm_event") {
+              const s = frame.center && frame.center.active_storm_event;
+              tickColor = s && (s.kind === "reject" || s.kind === "blocked_command") ? "var(--accent-red)" : "var(--accent-amber)";
+            } else if (isAgentEvent && frame.kind === "step") {
+              const map = getFrameAgentMap(frame);
+              const st = map[aid] ? map[aid].step : 0;
+              if (anomSet.has(`${aid}:${st}`)) tickColor = "var(--accent-red)";
+            }
+
+            if (tickColor) {
+              const tick = document.createElement("div");
+              tick.className = "swimlane-tick";
+              tick.style.left = `${(fIdx / (totalFrames - 1)) * 100}%`;
+              tick.style.backgroundColor = tickColor;
+              tick.title = `${frame.description} (Frame ${fIdx + 1})`;
+              track.appendChild(tick);
+            }
+          });
+        }
+        const cursor = document.createElement("div");
+        cursor.className = "swimlane-cursor";
+        cursor.style.left = "0%";
+        track.appendChild(cursor);
+        track.addEventListener("click", (e) => {
+          if (totalFrames <= 1) return;
+          const rect = track.getBoundingClientRect();
+          const ratio = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
+          pause();
+          renderFrame(Math.round(ratio * (totalFrames - 1)));
+        });
+
+        const pinDiv = document.createElement("div");
+        pinDiv.className = "pin-btns";
+        ["L", "R"].forEach(side => {
+          const pb = document.createElement("button");
+          pb.className = "pin-btn";
+          pb.dataset.side = side;
+          pb.textContent = side;
+          pb.title = `Pin ${aid} to ${side === "L" ? "Left" : "Right"} pane`;
+          pb.addEventListener("click", () => pinAgentToSide(aid, side));
+          pinDiv.appendChild(pb);
+        });
+
+        row.appendChild(metaDiv);
+        row.appendChild(track);
+        row.appendChild(pinDiv);
+        rowsEl.appendChild(row);
+      });
+      updateSwimlanePins();
+    }
+
+    function pinAgentToSide(agentId, side) {
+      if (side === "L") {
+        if (pinnedRightAgent === agentId) pinnedRightAgent = pinnedLeftAgent;
+        pinnedLeftAgent = agentId;
+      } else {
+        if (pinnedLeftAgent === agentId) pinnedLeftAgent = pinnedRightAgent;
+        pinnedRightAgent = agentId;
+      }
+      if (n4LayoutMode !== "pinned") {
+        n4LayoutMode = "pinned";
+        document.getElementById("btnToggleN4Layout").textContent = "Layout: 2 Pinned + Center";
+      }
+      buildPanesLayout();
+      updateSwimlanePins();
+      renderFrame(currentFrameIndex);
+    }
+
+    function updateSwimlanePins() {
+      document.querySelectorAll(".swimlane-row").forEach(row => {
+        const aid = row.dataset.agentId;
+        const lBtn = row.querySelector('.pin-btn[data-side="L"]');
+        const rBtn = row.querySelector('.pin-btn[data-side="R"]');
+        if (lBtn) lBtn.classList.toggle("active", n4LayoutMode === "pinned" && pinnedLeftAgent === aid);
+        if (rBtn) rBtn.classList.toggle("active", n4LayoutMode === "pinned" && pinnedRightAgent === aid);
+      });
+    }
+
+    // Dynamic Multi-Agent Layout & Reusable Pane Builders
+    function buildPanesLayout() {
+      mainPanesContainer.innerHTML = "";
+      mainPanesContainer.className = "panes-container";
+      if (!replayData) return;
+
+      const agentIds = getReplayAgentIds();
+      const centerPane = buildCenterPaneElement();
+
+      if (agentIds.length === 1) {
+        mainPanesContainer.classList.add("layout-solo");
+        mainPanesContainer.appendChild(buildAgentPaneElement(agentIds[0], "solo", agentIds));
+        mainPanesContainer.appendChild(centerPane);
+        return;
+      }
+
+      if (agentIds.length >= 3 && n4LayoutMode === "all4") {
+        mainPanesContainer.classList.add("layout-n4-all");
+        const leftCol = document.createElement("div");
+        leftCol.className = "stack-col";
+        const rightCol = document.createElement("div");
+        rightCol.className = "stack-col";
+        agentIds.forEach((aid, idx) => {
+          const pane = buildAgentPaneElement(aid, "grid", agentIds);
+          if (idx % 2 === 0) leftCol.appendChild(pane);
+          else rightCol.appendChild(pane);
+        });
+        mainPanesContainer.appendChild(leftCol);
+        mainPanesContainer.appendChild(centerPane);
+        mainPanesContainer.appendChild(rightCol);
+        return;
+      }
+
+      mainPanesContainer.appendChild(buildAgentPaneElement(pinnedLeftAgent, agentIds.length >= 3 ? "L" : "fixed", agentIds));
+      mainPanesContainer.appendChild(centerPane);
+      mainPanesContainer.appendChild(buildAgentPaneElement(pinnedRightAgent, agentIds.length >= 3 ? "R" : "fixed", agentIds));
+    }
+
+    function buildAgentPaneElement(agentId, slotType, allAgentIds) {
+      const meta = (replayData.agents_meta && replayData.agents_meta[agentId]) || {};
+      const fid = meta.feature_id;
+      const feats = replayData.features || [];
+      const frList = (replayData.eval_summary && replayData.eval_summary.feature_results) || [];
+      const frItem = fid !== null && fid !== undefined ? frList.find(r => Number(r.feature_id) === Number(fid)) : null;
+
+      let featureLabel = "";
+      let specText = "";
+      if (agentId === "solo") {
+        featureLabel = `Features ${feats.map(f => `f${f}`).join(", ")}`;
+        specText = feats.map(f => (replayData.specs_by_feature && replayData.specs_by_feature[String(f)]) || "").filter(Boolean).join("\n\n---\n\n");
+      } else {
+        const displayFid = fid !== null && fid !== undefined ? fid : feats[getAgentIndexNum(agentId) - 1];
+        featureLabel = displayFid !== undefined ? `Feature ${displayFid}` : agentId;
+        specText =
+          (replayData.specs_by_feature && displayFid !== undefined && replayData.specs_by_feature[String(displayFid)]) ||
+          (agentId === "agent1" ? (replayData.specs && replayData.specs.feature_a) : (replayData.specs && replayData.specs.feature_b)) ||
+          "";
+      }
+
+      const patchText = (replayData.patches && replayData.patches[agentId]) || "";
+      const patchLines = patchText ? patchText.split("\n").length : 0;
+      const compsList = (replayData.compactions && replayData.compactions[agentId]) || [];
+      const totalAgentSteps = (replayData.steps && replayData.steps[agentId] && replayData.steps[agentId].length) || 0;
+      const activeTab = activeTabByAgent[agentId] || "live";
+      const variant = getAgentColorVariant(agentId);
+
+      const pane = document.createElement("section");
+      pane.className = "pane";
+      pane.id = `pane_${agentId}`;
+      pane.dataset.agentId = agentId;
+
+      const switcherHtml = (slotType === "L" || slotType === "R") && allAgentIds.length >= 3
+        ? `<div class="pane-switcher">${allAgentIds.map(aid => `<button class="pane-switch-btn ${aid === agentId ? "active" : ""}" data-switch-side="${slotType}" data-target-agent="${escapeHtml(aid)}">A${getAgentIndexNum(aid)}</button>`).join("")}</div>`
+        : "";
+
+      const passChipHtml = frItem
+        ? `<span class="tag ${frItem.passed ? "success" : "danger"}" style="font-size:10px;">${frItem.passed ? "PASS" : "FAIL"}</span>`
+        : "";
+
+      pane.innerHTML = `
+        <div class="pane-header">
+          <div class="pane-header-title">
+            <div class="agent-title">
+              <span class="agent-pill agent-pill-${variant}">${escapeHtml(agentId)}</span>
+              <span style="font-weight:600;">${escapeHtml(featureLabel)}</span>
+              ${passChipHtml}
+            </div>
+            <div style="display:flex; align-items:center; gap:5px;">
+              ${switcherHtml}
+              <button class="btn js-spec-toggle" style="padding:2px 6px; font-size:10px;">Spec ▾</button>
+            </div>
+          </div>
+          <div class="collapsible-spec js-spec-box">${escapeHtml(specText || "(No specification available)")}</div>
+          <div class="pane-metrics">
+            <span>Step <b class="js-step-num">0</b>/${totalAgentSteps}</span>
+            <span>·</span>
+            <span class="phase-pill phase-none js-phase-pill">Explore</span>
+            <span>·</span>
+            <span class="tag js-rc-badge">rc=0</span>
+            <span>·</span>
+            <span class="js-token-meter">0 tok</span>
+            <span class="tag highlight js-comp-badge" style="display:none;">0 comps</span>
+          </div>
+        </div>
+        <div class="tab-bar">
+          <button class="tab-btn ${activeTab === "live" ? "active" : ""}" data-tab="live">Live Steps &amp; Feed</button>
+          <button class="tab-btn ${activeTab === "patch" ? "active" : ""}" data-tab="patch">Final Patch (${patchLines} lines)</button>
+          <button class="tab-btn ${activeTab === "comps" ? "active" : ""}" data-tab="comps">Compactions (${compsList.length})</button>
+        </div>
+        <div class="held-tray empty js-held-tray">
+          <div class="held-header">
+            <span><span class="held-pulse"></span> BUFFERED INBOX (<span class="js-held-count">0</span>)</span>
+            <span class="js-held-reason" style="font-size:10px; font-weight:normal;">Holding until clean boundary</span>
+          </div>
+          <div class="js-held-cards" style="display:flex; flex-direction:column; gap:3px;"></div>
+        </div>
+        <div class="pane-body js-body-live" style="display:${activeTab === "live" ? "flex" : "none"};">
+          <div class="step-card compaction-callout js-comp-callout" style="display:none;"></div>
+          <div class="step-card">
+            <div class="step-header">
+              <span>CURRENT STEP ACTION</span>
+              <span class="js-step-ts" style="color:var(--text-muted)">ts=0.0</span>
+            </div>
+            <div class="thought-box js-thought-box" style="display:none;"></div>
+            <div class="step-cmd js-cmd-box">(no command yet)</div>
+            <div class="step-out js-out-box">(no output yet)</div>
+          </div>
+        </div>
+        <div class="pane-body js-body-patch" style="display:${activeTab === "patch" ? "flex" : "none"};">
+          <div class="step-out js-patch-content" style="max-height:100%; height:100%;"></div>
+        </div>
+        <div class="pane-body js-body-comps" style="display:${activeTab === "comps" ? "flex" : "none"};"></div>
+      `;
+
+      renderDiff(pane.querySelector(".js-patch-content"), patchText);
+      renderCompactionsTab(pane.querySelector(".js-body-comps"), agentId, compsList);
+
+      pane.querySelector(".js-spec-toggle").addEventListener("click", () => {
+        pane.querySelector(".js-spec-box").classList.toggle("open");
+      });
+
+      pane.querySelectorAll(".tab-btn").forEach(btn => {
+        btn.addEventListener("click", () => {
+          const tab = btn.dataset.tab;
+          activeTabByAgent[agentId] = tab;
+          pane.querySelectorAll(".tab-btn").forEach(b => b.classList.toggle("active", b.dataset.tab === tab));
+          pane.querySelector(".js-body-live").style.display = tab === "live" ? "flex" : "none";
+          pane.querySelector(".js-body-patch").style.display = tab === "patch" ? "flex" : "none";
+          pane.querySelector(".js-body-comps").style.display = tab === "comps" ? "flex" : "none";
+        });
+      });
+
+      pane.querySelectorAll(".pane-switch-btn").forEach(btn => {
+        btn.addEventListener("click", () => {
+          pinAgentToSide(btn.dataset.targetAgent, btn.dataset.switchSide);
+        });
+      });
+
+      return pane;
+    }
+
+    function renderCompactionsTab(container, agentId, compsList) {
+      container.innerHTML = "";
+      if (!compsList || compsList.length === 0) {
+        container.innerHTML = `<div style="color:var(--text-muted); font-style:italic;">Zero context compactions recorded for ${escapeHtml(agentId)}.</div>`;
+        return;
+      }
+      compsList.forEach((c, idx) => {
+        const card = document.createElement("div");
+        card.className = "step-card compaction-callout";
+        card.innerHTML = `
+          <div class="step-header">
+            <b style="color:var(--accent-cyan);">Compaction #${idx + 1} (at step ${c.step})</b>
+            <div style="display:flex; align-items:center; gap:6px;">
+              <span class="tag">${c.kept_turns_count || 0} kept turns</span>
+              <button class="btn js-jump-comp" style="padding:1px 7px; font-size:10px;">Jump</button>
+            </div>
+          </div>
+          <div class="step-out" style="max-height:140px;">${escapeHtml(c.summary || "(empty summary)")}</div>
+          ${c.pinned_board ? `<div class="step-out" style="max-height:90px; color:var(--accent-cyan);">${escapeHtml(c.pinned_board)}</div>` : ""}
+        `;
+        card.querySelector(".js-jump-comp").addEventListener("click", () => {
+          const fIdx = (replayData.timeline || []).findIndex(
+            f => f.kind === "compaction" && f.agent === agentId && Math.abs((f.timestamp || 0) - (c.timestamp || 0)) < 0.01
+          );
+          if (fIdx !== -1) {
+            pause();
+            renderFrame(fIdx);
+          } else {
+            jumpToAgentStep(agentId, c.step);
+          }
+        });
+        container.appendChild(card);
+      });
+    }
+
+    function buildCenterPaneElement() {
+      const pane = document.createElement("section");
+      pane.className = "pane";
+      pane.id = "paneCenter";
+      pane.innerHTML = `
+        <div class="center-sticky" id="centerStickyHeader"></div>
+        <div class="chat-stream" id="chatStream"></div>
+      `;
+      return pane;
+    }
+
+    function renderDiff(container, patchText) {
+      container.innerHTML = "";
+      if (!patchText || !patchText.trim()) {
+        container.innerHTML = `<div style="color:var(--text-muted); font-style:italic;">No patch generated (empty diff).</div>`;
+        return;
+      }
+      const lines = patchText.split("\n");
+      const maxRender = 2000;
+      lines.slice(0, maxRender).forEach(line => {
+        const div = document.createElement("div");
+        div.className = "diff-line";
+        if (line.startsWith("+") && !line.startsWith("+++")) div.classList.add("diff-add");
+        else if (line.startsWith("-") && !line.startsWith("---")) div.classList.add("diff-del");
+        else if (line.startsWith("@@")) div.classList.add("diff-hunk");
+        div.textContent = line;
+        container.appendChild(div);
+      });
+      if (lines.length > maxRender) {
+        const more = document.createElement("div");
+        more.style.cssText = "color:var(--text-muted); padding:6px; font-style:italic;";
+        more.textContent = `... (${lines.length - maxRender} more lines truncated for responsiveness)`;
+        container.appendChild(more);
+      }
+    }
+
+    // Frame Rendering
+    function renderFrame(index) {
+      if (!replayData || !replayData.timeline || replayData.timeline.length === 0) return;
+      currentFrameIndex = Math.max(0, Math.min(index, replayData.timeline.length - 1));
+      const frame = replayData.timeline[currentFrameIndex];
+      const total = replayData.timeline.length;
+
+      const pct = total > 1 ? (currentFrameIndex / (total - 1)) * 100 : 0;
+      scrubberFill.style.width = `${pct}%`;
+      scrubberThumb.style.left = `${pct}%`;
+      frameCounter.textContent = `Frame ${currentFrameIndex + 1} / ${total}`;
+      frameEventDesc.textContent = frame.description ? `· ${frame.description}` : "";
+
+      const frameAgents = getFrameAgentMap(frame);
+      document.querySelectorAll("#mainPanesContainer .pane[data-agent-id]").forEach(pane => {
+        const aid = pane.dataset.agentId;
+        updateAgentPane(pane, aid, frameAgents[aid], frame);
+      });
+
+      // Update Swimlane cursors and step text
+      document.querySelectorAll(".swimlane-row").forEach(row => {
+        const aid = row.dataset.agentId;
+        const af = frameAgents[aid];
+        const totalSteps = (replayData.steps && replayData.steps[aid] && replayData.steps[aid].length) || 0;
+        const stepEl = row.querySelector(".swim-step");
+        if (stepEl) stepEl.textContent = `${(af && af.step) || 0}/${totalSteps}`;
+        const curEl = row.querySelector(".swimlane-cursor");
+        if (curEl) curEl.style.left = `${pct}%`;
+      });
+
+      renderCenterPane(frame.center || {}, frame);
+    }
+
+    function updateAgentPane(pane, agentId, agentFrame, frame) {
+      const state = resolveAgentState(agentId, agentFrame);
+      pane.querySelector(".js-step-num").textContent = state.step;
+      const phaseEl = pane.querySelector(".js-phase-pill");
+      phaseEl.textContent = (state.action_phase || "none").replace(/_/g, " ");
+      phaseEl.className = `phase-pill phase-${state.action_phase || "none"}`;
+
+      const rcEl = pane.querySelector(".js-rc-badge");
+      rcEl.textContent = state.returncode !== null ? `rc=${state.returncode}` : "rc=0";
+      rcEl.className = `tag ${state.returncode !== null && state.returncode !== 0 ? "danger" : "success"}`;
+      pane.querySelector(".js-token-meter").textContent = `${state.tokens} tok`;
+
+      const compEl = pane.querySelector(".js-comp-badge");
+      if (state.compactions > 0) {
+        compEl.style.display = "inline-flex";
+        compEl.textContent = `${state.compactions} Comp${state.compactions > 1 ? "s" : ""}`;
+      } else {
+        compEl.style.display = "none";
+      }
+
+      const stepObj = (stepsByAgent[agentId] && stepsByAgent[agentId][state.step]) || null;
+      pane.querySelector(".js-step-ts").textContent = stepObj ? `ts=${Number(stepObj.timestamp || 0).toFixed(1)}` : "ts=0.0";
+      pane.querySelector(".js-cmd-box").textContent = state.command || "(no command executed)";
+      pane.querySelector(".js-out-box").textContent = state.output || "(no output)";
+
+      const thoughtEl = pane.querySelector(".js-thought-box");
+      if (state.thought) {
+        thoughtEl.style.display = "block";
+        thoughtEl.textContent = `THOUGHT: ${state.thought}`;
+      } else {
+        thoughtEl.style.display = "none";
+      }
+
+      // Compaction Boundary Callout inside Live Feed
+      const comps = (replayData.compactions && replayData.compactions[agentId]) || [];
+      const activeComp =
+        (frame.kind === "compaction" && frame.agent === agentId
+          ? comps.find(c => Math.abs((c.timestamp || 0) - (frame.timestamp || 0)) < 0.05) || comps.find(c => c.step === state.step)
+          : comps.find(c => c.step === state.step && state.step > 0)) || null;
+      const callout = pane.querySelector(".js-comp-callout");
+      if (activeComp) {
+        callout.style.display = "flex";
+        callout.innerHTML = `
+          <div class="step-header">
+            <b style="color:var(--accent-cyan);">CONTEXT COMPACTION BOUNDARY (Step ${activeComp.step})</b>
+            <span class="tag">${activeComp.kept_turns_count || 0} kept turns</span>
+          </div>
+          <div class="step-out" style="max-height:110px;">${escapeHtml(activeComp.summary || "")}</div>
+          ${activeComp.pinned_board ? `<div class="step-out" style="max-height:70px; color:var(--accent-cyan);">${escapeHtml(activeComp.pinned_board)}</div>` : ""}
+        `;
+      } else {
+        callout.style.display = "none";
+      }
+
+      renderHeldTrayInPane(pane, state.held_inbox);
+    }
+
+    function renderHeldTrayInPane(pane, heldMessages) {
+      const tray = pane.querySelector(".js-held-tray");
+      const countEl = pane.querySelector(".js-held-count");
+      const reasonEl = pane.querySelector(".js-held-reason");
+      const container = pane.querySelector(".js-held-cards");
+      if (!heldMessages || heldMessages.length === 0) {
+        tray.classList.add("empty");
+        return;
+      }
+      tray.classList.remove("empty");
+      countEl.textContent = heldMessages.length;
+      reasonEl.textContent = heldMessages[0].hold_reason || "Buffering non-urgent message";
+      container.innerHTML = "";
+      heldMessages.forEach(m => {
+        const card = document.createElement("div");
+        card.className = "held-card";
+        const snip = String(m.content || "").substring(0, 75).replace(/\n/g, " ");
+        card.innerHTML = `
+          <div style="display:flex; justify-content:space-between; color:var(--accent-amber);">
+            <b>${escapeHtml(m.id)} from ${escapeHtml(m.sender)}</b>
+            <span>${m.intent ? `[${escapeHtml(m.intent)}]` : ""} · Held ${m.held_steps || 1} step(s)</span>
+          </div>
+          <div style="color:var(--text-main); margin-top:2px;">"${escapeHtml(snip)}..."</div>
+        `;
+        container.appendChild(card);
+      });
+    }
+
+    // Center Pane Rendering by Channel Mode
+    function renderCenterPane(center, frame) {
+      const sticky = document.getElementById("centerStickyHeader");
+      const stream = document.getElementById("chatStream");
+      if (!sticky || !stream || !replayData) return;
+
+      const mode = replayData.channel_mode || "chat";
+      if (mode === "shared_log") {
+        renderSharedLogCenter(sticky, stream, center, frame);
+      } else if (mode === "delm") {
+        renderDelmCenter(sticky, stream, center, frame);
+      } else if (mode === "storm") {
+        renderStormCenter(sticky, stream, center, frame);
+      } else if (mode === "solo") {
+        renderSoloCenter(sticky, stream, frame);
+      } else {
+        renderChatCenter(sticky, stream, center, frame);
+      }
+      stream.scrollTop = stream.scrollHeight;
+    }
+
+    function appendCompactionAndNudgeDividers(stream, center) {
+      if (center.active_compaction) {
+        const c = center.active_compaction;
+        const div = document.createElement("div");
+        div.className = "event-divider";
+        div.innerHTML = `<div class="divider-content compaction"><b>${escapeHtml(c.agent_id)} COMPACTED CONTEXT:</b> <span>${escapeHtml(String(c.summary || "").substring(0, 90))}</span></div>`;
+        stream.appendChild(div);
+      }
+      if (center.active_nudge) {
+        const n = center.active_nudge;
+        const div = document.createElement("div");
+        div.className = "event-divider";
+        div.innerHTML = `<div class="divider-content nudge"><b>HARNESS NUDGE (${escapeHtml(n.kind)}):</b> <span>${escapeHtml(String(n.message || "").substring(0, 90))}</span></div>`;
+        stream.appendChild(div);
+      }
+    }
+
+    function isSharedCodeCoordMessage(content) {
+      if (!replayData || !replayData.config_flags) return false;
+      const flags = replayData.config_flags;
+      if (!flags.allow_shared_code_prompt && !flags.announce_task_prompt) return false;
+      return /\b(shared|signature|interface|helper|merge|conflict|hunk|line\s+\d+|test_|mod\b|revert)\b/i.test(content || "");
+    }
+
+    function makeChatBubbleElement(m) {
+      const wrapper = document.createElement("div");
+      wrapper.className = `bubble-wrapper from-${m.sender}`;
+      const intentTag = m.intent ? `<span class="intent-badge intent-${escapeHtml(m.intent)}">${escapeHtml(m.intent)}</span>` : "";
+      const replyTag = m.reply_to ? `<span class="tag" style="font-size:9.5px;">↩ ${escapeHtml(m.reply_to)}</span>` : "";
+      const waitTag = m.wait ? `<span class="tag danger" style="font-size:9.5px;">--wait</span>` : "";
+      const sharedTag = isSharedCodeCoordMessage(m.content)
+        ? `<span class="tag highlight" style="font-size:9.5px;">Shared-Code Coord</span>`
+        : "";
+
+      let statusClass = "delivered";
+      if (m.live_status === "held") statusClass = "held";
+      else if (m.live_status === "in_transit") statusClass = "in_transit";
+      else if (m.live_status === "filtered_fyi" || m.live_status === "undelivered_peer_exited") statusClass = "filtered";
+
+      let liveBadge = m.live_badge;
+      if (!liveBadge) {
+        if (m.live_status === "filtered_fyi") liveBadge = "Filtered FYI";
+        else if (m.live_status === "delivered") liveBadge = `✓ Delivered @ Step ${m.delivered_step}`;
+        else if (m.live_status === "held") liveBadge = `Held in ${m.recipient} buffer (${m.held_steps} steps)`;
+        else if (m.live_status === "undelivered_peer_exited") liveBadge = "Peer exited before poll";
+        else liveBadge = `In transit to ${m.recipient}`;
+      }
+
+      const recipientChip = m.recipient ? `<span style="color:var(--text-muted);">-&gt; ${escapeHtml(m.recipient)}</span>` : "";
+      wrapper.innerHTML = `
+        <div class="bubble-meta">
+          <b style="color:${getAgentColorCss(m.sender)};">${escapeHtml(m.sender)}</b>
+          ${recipientChip}
+          <span style="font-family:var(--font-mono);">${escapeHtml(m.id)}</span>
+          ${intentTag}${replyTag}${waitTag}${sharedTag}
+        </div>
+        <div class="chat-bubble">
+          <div class="bubble-body">${escapeHtml(m.content)}</div>
+          <div class="bubble-footer">
+            <span style="color:var(--text-muted);">Sent @ Step ${m.sent_step}</span>
+            <span class="status-badge ${statusClass}">${escapeHtml(liveBadge)}</span>
+          </div>
+        </div>
+      `;
+      return wrapper;
+    }
+
+    function renderChatCenter(sticky, stream, center) {
+      const threads = center.threads || [];
+      const openThreads = threads.filter(t => t.status === "open");
+      sticky.innerHTML = `
+        <div class="threads-header">
+          <span>Active Thread Board &amp; Obligations</span>
+          <span class="tag ${openThreads.length > 0 ? "highlight" : "success"}">${openThreads.length} Open</span>
+        </div>
+        <div id="threadsListInner" style="display:flex; flex-direction:column; gap:4px;"></div>
+      `;
+      const listEl = sticky.querySelector("#threadsListInner");
+      if (threads.length === 0) {
+        listEl.innerHTML = `<div style="color:var(--text-muted); font-size:11px; font-style:italic;">No active conversation threads.</div>`;
+      } else {
+        threads.forEach(t => {
+          const row = document.createElement("div");
+          row.className = "thread-row";
+          row.innerHTML = `
+            <span class="thread-id">${escapeHtml(t.thread_id)}</span>
+            <span class="thread-status-badge thread-status-${escapeHtml(t.status)}">${escapeHtml(t.status)}</span>
+            <span style="flex:1; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">
+              <b>${escapeHtml(t.last_sender)}:</b> "${escapeHtml(t.last_summary)}"
+            </span>
+          `;
+          listEl.appendChild(row);
+        });
+      }
+
+      stream.innerHTML = "";
+      const msgs = (center.messages || []).map(m => (m.content !== undefined ? m : { ...(messagesById[m.id] || {}), ...m }));
+      if (msgs.length === 0) {
+        stream.innerHTML = `<div style="color:var(--text-muted); text-align:center; padding:20px; font-style:italic;">No messages sent yet at this point in the timeline.</div>`;
+      } else {
+        msgs.forEach(m => stream.appendChild(makeChatBubbleElement(m)));
+      }
+      appendCompactionAndNudgeDividers(stream, center);
+    }
+
+    function renderSharedLogCenter(sticky, stream, center, frame) {
+      const sl = replayData.shared_log || { entries: [], reads: [], total_lines: 0, taxonomy: "intents" };
+      const count = center.shared_log_count || 0;
+      const entriesSoFar = (sl.entries || []).slice(0, count);
+      const readCounts = center.shared_log_read_counts || {};
+      const charsSoFar = center.shared_log_chars_ingested || 0;
+      const totalReadsSoFar = Object.values(readCounts).reduce((a, b) => a + b, 0);
+      const readsSoFar = showSharedLogReads ? (sl.reads || []).slice(0, totalReadsSoFar) : [];
+
+      const liveTags = {};
+      entriesSoFar.forEach(e => {
+        const tag = e.tag || "UNKNOWN";
+        liveTags[tag] = (liveTags[tag] || 0) + 1;
+      });
+      const tagCollapse = entriesSoFar.length >= 5 && (liveTags.FACT || 0) === entriesSoFar.length && !liveTags.FAIL;
+
+      const readChips = Object.entries(readCounts)
+        .filter(([, v]) => v > 0)
+        .map(([k, v]) => `<span class="tag">${escapeHtml(k)}: ${v}</span>`)
+        .join("");
+      const tagChips = Object.entries(liveTags)
+        .map(([k, v]) => `<span class="intent-badge intent-${escapeHtml(k)}">${escapeHtml(k)} ${v}</span>`)
+        .join("");
+
+      sticky.innerHTML = `
+        <div class="threads-header">
+          <span>Append-Only Shared Log (${escapeHtml(sl.taxonomy || "intents")})</span>
+          <div style="display:flex; align-items:center; gap:6px; text-transform:none;">
+            <span class="tag highlight">${entriesSoFar.length} / ${(sl.entries || []).length} posts (${sl.total_lines || 0} lines)</span>
+            <span class="tag warning">${formatCharsCompact(charsSoFar)} read</span>
+          </div>
+        </div>
+        <div style="display:flex; align-items:center; flex-wrap:wrap; gap:5px; font-size:11px;">
+          <span style="color:var(--text-muted); font-size:10.5px;">TAGS:</span>
+          ${tagChips || `<span style="color:var(--text-muted); font-style:italic;">none yet</span>`}
+          ${tagCollapse ? `<span class="tag danger">All FACT / 0 FAIL</span>` : ""}
+        </div>
+        <div style="display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:6px;">
+          <div style="display:flex; align-items:center; flex-wrap:wrap; gap:4px;">
+            <span style="color:var(--text-muted); font-size:10.5px;">READ POLLS (${totalReadsSoFar}):</span>
+            ${readChips || `<span style="color:var(--text-muted); font-size:10.5px;">0 reads</span>`}
+          </div>
+          <label style="display:flex; align-items:center; gap:4px; font-size:10.5px; color:var(--text-muted); cursor:pointer;">
+            <input type="checkbox" id="chkShowLogReads" ${showSharedLogReads ? "checked" : ""}>
+            Show read polls in stream
+          </label>
+        </div>
+      `;
+      sticky.querySelector("#chkShowLogReads").addEventListener("change", (e) => {
+        showSharedLogReads = e.target.checked;
+        renderCenterPane(center, frame);
+      });
+
+      stream.innerHTML = "";
+      const items = [];
+      entriesSoFar.forEach(e => items.push({ kind: "post", ts: e.timestamp || 0, seq: e.seq || 0, data: e }));
+      readsSoFar.forEach((r, idx) => items.push({ kind: "read", ts: r.timestamp || 0, seq: idx + 100000, data: r }));
+      items.sort((a, b) => (a.ts !== b.ts ? a.ts - b.ts : a.seq - b.seq));
+
+      if (items.length === 0) {
+        stream.innerHTML = `<div style="color:var(--text-muted); text-align:center; padding:20px; font-style:italic;">No shared log entries or reads yet at this frame.</div>`;
+      } else {
+        items.forEach(item => {
+          if (item.kind === "post") {
+            const e = item.data;
+            const variant = getAgentColorVariant(e.sender);
+            const card = document.createElement("div");
+            card.className = `channel-card border-${variant}`;
+            const timeStr = (e.iso_timestamp || "").replace(/^.*T/, "").replace(/\.\d+Z$/, "Z");
+            card.innerHTML = `
+              <div class="bubble-meta">
+                <span style="font-family:var(--font-mono); font-weight:700;">#${escapeHtml(e.seq_str || e.seq)}</span>
+                <span>${escapeHtml(timeStr)}</span>
+                <b style="color:${getAgentColorCss(e.sender)};">${escapeHtml(e.sender)}</b>
+                <span class="intent-badge intent-${escapeHtml(e.tag)}">${escapeHtml(e.tag)}</span>
+              </div>
+              <div class="bubble-body" style="font-family:var(--font-mono); font-size:11.5px;">${escapeHtml(e.message)}</div>
+            `;
+            stream.appendChild(card);
+          } else {
+            const r = item.data;
+            const card = document.createElement("div");
+            card.className = "channel-card read-poll";
+            card.textContent = `${r.agent_id} (step ${r.step}) ran ${r.read_kind} on comms.log -> +${r.chars_ingested} chars (${r.lines_ingested} lines)`;
+            stream.appendChild(card);
+          }
+        });
+      }
+      appendCompactionAndNudgeDividers(stream, center);
+    }
+
+    function renderDelmCenter(sticky, stream, center, frame) {
+      const delm = replayData.delm || { prepopulate_queue: true, preseed_max_sequence: 0, events: [] };
+      const count = center.delm_event_count || 0;
+      const eventsSoFar = (delm.events || []).slice(0, count);
+
+      // Reconstruct task queue and latest actor status up to frame t
+      const tasksMap = new Map();
+      const actorStates = {};
+      eventsSoFar.forEach(ev => {
+        const p = ev.payload || {};
+        if (ev.kind === "item") {
+          const id = String(p.item_id || p.id || ev.sequence);
+          tasksMap.set(id, {
+            id,
+            text: p.subject || p.title || p.text || ev.summary,
+            owner: p.owner || "--",
+            status: p.status || "open",
+          });
+        } else if (ev.kind === "claim") {
+          const id = String(p.item_id || p.id || "");
+          if (tasksMap.has(id)) {
+            const t = tasksMap.get(id);
+            t.owner = ev.actor;
+            t.status = "claimed";
+          } else {
+            tasksMap.set(id || String(ev.sequence), { id: id || String(ev.sequence), text: ev.summary, owner: ev.actor, status: "claimed" });
+          }
+        } else if (ev.kind === "done") {
+          const id = String(p.item_id || p.id || "");
+          if (tasksMap.has(id)) {
+            tasksMap.get(id).status = "done";
+          }
+        }
+        if (ev.actor && ev.actor !== "system" && ev.actor !== "harness") {
+          actorStates[ev.actor] = ev.kind === "wait" && ev.woke_by === "timeout"
+            ? "wait timeout"
+            : `${ev.kind}: ${String(ev.summary || "").substring(0, 32)}`;
+        }
+      });
+
+      const waits = center.delm_waits || 0;
+      const timeouts = center.delm_timeouts || 0;
+      const waitedSec = Number(center.delm_waited_seconds || 0).toFixed(1);
+
+      const queueRows = Array.from(tasksMap.values())
+        .map(t => `
+          <div class="thread-row">
+            <span class="thread-id">#${escapeHtml(t.id)}</span>
+            <span class="thread-status-badge ${t.status === "done" ? "thread-status-resolved" : "thread-status-open"}">${escapeHtml(t.status)}</span>
+            <span class="tag" style="font-size:9.5px; padding:0 4px;">${escapeHtml(t.owner)}</span>
+            <span style="flex:1; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">${escapeHtml(t.text)}</span>
+          </div>
+        `)
+        .join("");
+
+      const statusChips = Object.entries(actorStates)
+        .map(([aid, st]) => `<span class="tag" style="border-color:${getAgentColorCss(aid)};">${escapeHtml(aid)}: ${escapeHtml(st)}</span>`)
+        .join("");
+
+      sticky.innerHTML = `
+        <div class="threads-header">
+          <span>DeLM Shared Context Board</span>
+          <div style="display:flex; align-items:center; gap:5px; text-transform:none;">
+            <span class="tag ${delm.prepopulate_queue ? "success" : "danger"}">${delm.prepopulate_queue ? "Pre-Seeded Queue" : "Blind Start (No Queue)"}</span>
+            <span class="tag ${timeouts > 0 ? "danger" : "highlight"}">Waits: ${waits} | Timeouts: ${timeouts} | ${waitedSec}s</span>
+          </div>
+        </div>
+        <div style="display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:6px;">
+          <div style="display:flex; flex-wrap:wrap; gap:4px;">${statusChips || `<span style="color:var(--text-muted); font-size:10.5px;">No actor activity yet</span>`}</div>
+          <label style="display:flex; align-items:center; gap:4px; font-size:10.5px; color:var(--text-muted); cursor:pointer;">
+            <input type="checkbox" id="chkCollapseDelmWaits" ${collapseDelmTimeouts ? "checked" : ""}>
+            Collapse wait timeouts
+          </label>
+        </div>
+        <div style="display:flex; flex-direction:column; gap:3px;">${queueRows || `<div style="color:var(--text-muted); font-size:11px; font-style:italic;">Task queue empty at this frame.</div>`}</div>
+      `;
+      sticky.querySelector("#chkCollapseDelmWaits").addEventListener("change", (e) => {
+        collapseDelmTimeouts = e.target.checked;
+        renderCenterPane(center, frame);
+      });
+
+      stream.innerHTML = "";
+      if (eventsSoFar.length === 0) {
+        stream.innerHTML = `<div style="color:var(--text-muted); text-align:center; padding:20px; font-style:italic;">No DeLM board events yet at this frame.</div>`;
+      } else {
+        const grouped = [];
+        let runTimeoutBuf = [];
+        const flushWaitBuf = () => {
+          if (runTimeoutBuf.length === 0) return;
+          if (!collapseDelmTimeouts || expandDelmWaitGroups || runTimeoutBuf.length < 3) {
+            runTimeoutBuf.forEach(ev => grouped.push({ kind: "event", ev }));
+          } else {
+            grouped.push({ kind: "timeout_group", items: runTimeoutBuf });
+          }
+          runTimeoutBuf = [];
+        };
+
+        eventsSoFar.forEach(ev => {
+          if (ev.kind === "wait" && ev.woke_by === "timeout") {
+            runTimeoutBuf.push(ev);
+          } else {
+            flushWaitBuf();
+            grouped.push({ kind: "event", ev });
+          }
+        });
+        flushWaitBuf();
+
+        grouped.forEach(node => {
+          if (node.kind === "timeout_group") {
+            const totalS = node.items.reduce((acc, x) => acc + Number(x.wait_actual || 0), 0).toFixed(1);
+            const actors = Array.from(new Set(node.items.map(x => x.actor))).join(", ");
+            const card = document.createElement("div");
+            card.className = "channel-card timeout-collapse";
+            card.textContent = `${node.items.length} consecutive read --wait timeouts (${totalS}s total across ${actors}) — click to expand`;
+            card.addEventListener("click", () => {
+              expandDelmWaitGroups = true;
+              renderCenterPane(center, frame);
+            });
+            stream.appendChild(card);
+            return;
+          }
+
+          const ev = node.ev;
+          const isTimeout = ev.kind === "wait" && ev.woke_by === "timeout";
+          const variant = getAgentColorVariant(ev.actor || "agent1");
+          const card = document.createElement("div");
+          card.className = `channel-card ${isTimeout ? "border-warning" : `border-${variant}`}`;
+          const payloadCat = ev.payload && ev.payload.category ? `<span class="intent-badge intent-${escapeHtml(ev.payload.category)}">${escapeHtml(ev.payload.category)}</span>` : "";
+          const waitBadge = ev.kind === "wait"
+            ? `<span class="tag ${isTimeout ? "danger" : "success"}" style="font-size:9.5px;">waited ${Number(ev.wait_actual || 0).toFixed(1)}s -> ${escapeHtml(ev.woke_by || "event")}</span>`
+            : "";
+          card.innerHTML = `
+            <div class="bubble-meta">
+              <span style="font-family:var(--font-mono); font-weight:700;">#${ev.sequence}</span>
+              <b style="color:${getAgentColorCss(ev.actor)};">${escapeHtml(ev.actor)}</b>
+              <span class="tag" style="font-size:9.5px; text-transform:uppercase;">${escapeHtml(ev.kind)}</span>
+              ${payloadCat}${waitBadge}
+            </div>
+            <div class="bubble-body">${escapeHtml(ev.summary)}</div>
+          `;
+          stream.appendChild(card);
+        });
+      }
+      appendCompactionAndNudgeDividers(stream, center);
+    }
+
+    function renderStormCenter(sticky, stream, center, frame) {
+      const storm = replayData.storm || { occ: true, rollback: true, files_versioned: 0, events: [] };
+      const count = center.storm_event_count || 0;
+      const stormEvents = (storm.events || []).slice(0, count);
+      const writesSoFar = stormEvents.filter(e => e.kind === "write").length;
+
+      sticky.innerHTML = `
+        <div class="threads-header">
+          <span>STORM Shared Workspace Versioning</span>
+          <span class="tag ${storm.occ ? "purple" : "highlight"}">${storm.occ ? "OCC Rollback ON" : "STORM-Soft (No Rollback)"}</span>
+        </div>
+        <div style="display:flex; align-items:center; flex-wrap:wrap; gap:6px; font-size:11px;">
+          <span class="tag">Writes: ${writesSoFar}</span>
+          <span class="tag ${(center.storm_rejects || 0) > 0 ? "danger" : ""}">Rollbacks: ${center.storm_rejects || 0}</span>
+          <span class="tag ${(center.storm_would_rejects || 0) > 0 ? "warning" : ""}">Would-Reject: ${center.storm_would_rejects || 0}</span>
+          <span class="tag ${(center.storm_blocked || 0) > 0 ? "danger" : ""}">Blocked Cmds: ${center.storm_blocked || 0}</span>
+          <span class="tag highlight">Files Versioned: ${storm.files_versioned || 0}</span>
+        </div>
+      `;
+
+      const msgs = (center.messages || []).map(m => (m.content !== undefined ? m : { ...(messagesById[m.id] || {}), ...m }));
+      const timelineItems = [];
+      stormEvents.forEach(ev => timelineItems.push({ kind: "storm", ts: ev.timestamp || 0, ev }));
+      msgs.forEach(m => timelineItems.push({ kind: "msg", ts: m.sent_at || 0, m }));
+      timelineItems.sort((a, b) => a.ts - b.ts);
+
+      stream.innerHTML = "";
+      if (timelineItems.length === 0) {
+        stream.innerHTML = `<div style="color:var(--text-muted); text-align:center; padding:20px; font-style:italic;">No STORM workspace events or messages yet at this frame.</div>`;
+      } else {
+        timelineItems.forEach(item => {
+          if (item.kind === "msg") {
+            stream.appendChild(makeChatBubbleElement(item.m));
+            return;
+          }
+          const ev = item.ev;
+          const isDanger = ev.kind === "reject" || ev.kind === "blocked_command";
+          const isWarn = ev.kind === "would_reject";
+          const variant = getAgentColorVariant(ev.agent_id || "agent1");
+          const card = document.createElement("div");
+          card.className = `channel-card ${isDanger ? "border-danger" : (isWarn ? "border-warning" : `border-${variant}`)}`;
+
+          const staleHtml = (ev.stale_deps || []).length > 0
+            ? `<div style="font-family:var(--font-mono); font-size:10.5px; color:var(--accent-red);">${ev.stale_deps.map(d => `${escapeHtml(d[0])}: read v${d[1]} -> now v${d[2]} by ${escapeHtml(d[3])}`).join("<br>")}</div>`
+            : "";
+          const rollbackHtml = (ev.rolled_back || []).length > 0
+            ? `<div style="font-family:var(--font-mono); font-size:10.5px;">Rolled back: ${ev.rolled_back.map(f => escapeHtml(f)).join(", ")}</div>`
+            : "";
+
+          card.innerHTML = `
+            <div class="bubble-meta">
+              <b style="color:${getAgentColorCss(ev.agent_id)};">${escapeHtml(ev.agent_id)}</b>
+              ${ev.step !== null && ev.step !== undefined ? `<span>Step ${ev.step}</span>` : ""}
+              <span class="tag ${isDanger ? "danger" : (isWarn ? "warning" : "")}" style="font-size:9.5px; text-transform:uppercase;">${escapeHtml(ev.kind)}</span>
+            </div>
+            <div class="bubble-body">${escapeHtml(ev.summary)}</div>
+            ${rollbackHtml}${staleHtml}
+          `;
+          stream.appendChild(card);
+        });
+      }
+      appendCompactionAndNudgeDividers(stream, center);
+    }
+
+    function renderSoloCenter(sticky, stream) {
+      const evSum = replayData.eval_summary || {};
+      const fr = evSum.feature_results || [];
+      sticky.innerHTML = `
+        <div class="threads-header">
+          <span>Solo Execution &amp; Multi-Feature Eval Summary</span>
+          <span class="tag ${evSum.all_passed ? "success" : "danger"}">${evSum.n_passed || 0}/${evSum.n_features || fr.length} Passed</span>
+        </div>
+        <div style="font-size:11px; color:var(--text-muted);">Single agent implementing ${evSum.n_features || fr.length} features sequentially. Click a feature pill above or expand outputs below.</div>
+      `;
+
+      stream.innerHTML = "";
+      fr.forEach(item => {
+        const card = document.createElement("div");
+        card.className = `channel-card ${item.passed ? "border-a1" : "border-danger"}`;
+        card.innerHTML = `
+          <div class="bubble-meta">
+            <b>Feature f${item.feature_id}</b>
+            <span class="tag ${item.passed ? "success" : "danger"}">${item.passed ? "PASS" : "FAIL"}</span>
+            ${item.error ? `<span class="tag danger">${escapeHtml(item.error)}</span>` : ""}
+          </div>
+          <div class="step-out" style="max-height:130px;">${escapeHtml(String(item.test_output || "(no test output)").slice(-2500))}</div>
+        `;
+        stream.appendChild(card);
+      });
+    }
+
+    // Story Highlights Drawer
+    function renderStoryModal() {
+      const grid = document.getElementById("storyGridContainer");
+      grid.innerHTML = "";
+      if (!storyTraces || storyTraces.length === 0) {
+        grid.innerHTML = `<div style="color:var(--text-muted); font-style:italic;">No story traces manifest available.</div>`;
+        return;
+      }
+
+      storyTraces.forEach(s => {
+        const card = document.createElement("div");
+        card.className = `story-card ${s.available ? "" : "unavailable"}`;
+
+        const rs = s.run_summary;
+        let statusTag = `<span class="tag warning">${s.requires_extra_logs ? "Pass --extra-logs-dir to load external logs" : "Logs unavailable"}</span>`;
+        if (s.available && rs) {
+          const ok = rs.all_passed !== undefined ? rs.all_passed : rs.both_passed;
+          const np = rs.n_passed !== undefined ? rs.n_passed : (ok ? (s.features || []).length : 0);
+          const nf = rs.n_features || (s.features || []).length;
+          statusTag = `
+            <span class="tag ${ok ? "success" : "danger"}">${np}/${nf} ${ok ? "PASS" : "FAIL"}</span>
+            <span class="tag">${escapeHtml(rs.merge_status || "unknown")}</span>
+          `;
+        }
+
+        const bullets = (s.what_to_look_at || []).map(b => `<li>${escapeHtml(b)}</li>`).join("");
+        card.innerHTML = `
+          <div class="story-card-head">
+            <div>
+              <div style="display:flex; align-items:center; flex-wrap:wrap; gap:5px; margin-bottom:4px;">
+                <span class="tag purple">#${s.order} ${escapeHtml(s.story_beat)}</span>
+                <span class="tag blue">${escapeHtml(s.model_tier)}</span>
+                <span class="tag">n=${s.team_size}</span>
+                <span class="tag highlight">${escapeHtml(s.intervention_focus)}</span>
+              </div>
+              <div class="story-title">${escapeHtml(s.title)}</div>
+            </div>
+            <div style="display:flex; gap:4px; flex-wrap:wrap; justify-content:flex-end;">${statusTag}</div>
+          </div>
+          <div style="font-size:11.5px; color:var(--text-main); line-height:1.45;">${escapeHtml(s.why_interesting)}</div>
+          ${bullets ? `<ul class="story-bullets">${bullets}</ul>` : ""}
+          <div style="display:flex; align-items:center; justify-content:space-between; gap:8px; margin-top:auto; padding-top:4px;">
+            <span style="font-family:var(--font-mono); font-size:10.5px; color:var(--text-muted);">${escapeHtml(s.pair_id || "")}</span>
+            <div style="display:flex; gap:6px;">
+              <button class="btn primary js-open-story" ${s.available ? "" : "disabled"}>Open Trace</button>
+              ${s.compare_run_name ? `<button class="btn js-open-cmp" ${s.compare_available ? "" : "disabled"}>Open Compare</button>` : ""}
+            </div>
+          </div>
+        `;
+
+        card.querySelector(".js-open-story").addEventListener("click", () => {
+          openStoryTrace(s, false);
+        });
+        const cmpBtn = card.querySelector(".js-open-cmp");
+        if (cmpBtn) {
+          cmpBtn.addEventListener("click", () => {
+            openStoryTrace(s, true);
+          });
+        }
+        grid.appendChild(card);
+      });
+    }
+
+    function openStoryTrace(story, openCompareInstead) {
+      const targetRun = openCompareInstead && story.compare_run_name ? story.compare_run_name : story.run_name;
+      const otherRun = openCompareInstead ? story.run_name : story.compare_run_name;
+      const targetKey = JSON.stringify((story.features || []).slice().sort((a, b) => a - b));
+      let pairIdx = allPairs.findIndex(p => p.pair_id === story.pair_id);
+      if (pairIdx === -1) {
+        pairIdx = allPairs.findIndex(p =>
+          p.repo === story.repo &&
+          p.task_id === story.task_id &&
+          JSON.stringify(getPairFeatures(p).slice().sort((a, b) => a - b)) === targetKey
+        );
+      }
+      if (pairIdx === -1) return false;
+
+      activeStory = story;
+      pairSelect.selectedIndex = pairIdx;
+      const pairObj = allPairs[pairIdx];
+      const cmpValid = otherRun && pairObj.runs && pairObj.runs[otherRun] ? otherRun : null;
+      compareRunName = cmpValid;
+      selectPair(pairIdx, targetRun, cmpValid);
+      storyModalBackdrop.classList.remove("open");
+      return true;
+    }
+
+    // Browse & Filter Drawer
+    function populateInterventionFilter() {
+      const select = document.getElementById("filterIntervention");
+      const current = select.value;
+      const labels = new Set();
+      allPairs.forEach(p => {
+        Object.entries(p.runs || {}).forEach(([rName, rData]) => {
+          labels.add(getRunInterventionLabel(rName, rData));
+        });
+      });
+      select.innerHTML = `<option value="all">All</option>`;
+      Array.from(labels).sort().forEach(lbl => {
+        const opt = document.createElement("option");
+        opt.value = lbl;
+        opt.textContent = lbl;
+        select.appendChild(opt);
+      });
+      if (current) select.value = current;
+    }
+
+    function renderBrowseTable() {
+      const tbody = document.getElementById("browseTableBody");
+      const summaryEl = document.getElementById("browseSummaryText");
+      const modelF = document.getElementById("filterModel").value;
+      const teamF = document.getElementById("filterTeamSize").value;
+      const intF = document.getElementById("filterIntervention").value;
+      const outF = document.getElementById("filterOutcome").value;
+      const srcF = document.getElementById("filterSource").value;
+      const searchF = document.getElementById("filterSearch").value.trim().toLowerCase();
+      const showShards = document.getElementById("filterShowShards").checked;
+
+      const rows = [];
+      allPairs.forEach((pair, pairIdx) => {
+        const featsSlug = getFeaturesSlug(getPairFeatures(pair));
+        Object.entries(pair.runs || {}).forEach(([rName, rData]) => {
+          if (!showShards && rData.is_shard) return;
+          if (modelF !== "all" && modelBucket(rData.model) !== modelF) return;
+          const tSize = rData.team_size || (rData.setting === "solo" ? 1 : getPairFeatures(pair).length);
+          if (teamF !== "all" && String(tSize) !== teamF) return;
+          const intLabel = getRunInterventionLabel(rName, rData);
+          if (intF !== "all" && intLabel !== intF) return;
+
+          const passed = rData.all_passed !== undefined ? rData.all_passed : rData.both_passed;
+          const mergeSt = rData.merge_status || "unknown";
+          if (outF === "passed" && !passed) return;
+          if (outF === "failed" && passed) return;
+          if (outF === "conflicts" && mergeSt !== "conflicts") return;
+          if (outF === "identical" && mergeSt !== "identical") return;
+          if (outF === "flake" && !rData.has_timeout_flake) return;
+
+          const srcKind = rData.source_kind || "local";
+          if (srcF !== "all" && srcKind !== srcF) return;
+
+          if (searchF) {
+            const hay = `${pair.repo} ${pair.task_id} ${featsSlug} ${rName} ${intLabel}`.toLowerCase();
+            if (!hay.includes(searchF)) return;
+          }
+          rows.push({ pair, pairIdx, featsSlug, rName, rData, intLabel, tSize, passed, mergeSt, srcKind });
+        });
+      });
+
+      summaryEl.textContent = `Showing ${rows.length} matching (task, run) combinations across ${allPairs.length} task groups.`;
+      tbody.innerHTML = "";
+      const maxRows = 400;
+      rows.slice(0, maxRows).forEach(row => {
+        const tr = document.createElement("tr");
+        const nf = row.rData.n_features || getPairFeatures(row.pair).length;
+        const np = row.rData.n_passed !== undefined ? row.rData.n_passed : (row.passed ? nf : 0);
+        const flakeTag = row.rData.has_timeout_flake ? `<span class="tag warning" style="font-size:9.5px;">10s flake</span>` : "";
+        tr.innerHTML = `
+          <td><b>${escapeHtml(row.pair.repo)}</b> #${row.pair.task_id} <span class="regime-chip">${escapeHtml(row.featsSlug)}</span></td>
+          <td><span class="regime-chip">${escapeHtml(formatShortModel(row.rData.model))}</span></td>
+          <td>n=${row.tSize}</td>
+          <td><span class="tag purple" style="font-size:10px;">${escapeHtml(row.intLabel)}</span></td>
+          <td><span class="tag" style="font-size:10px;">${escapeHtml(row.rData.source_label || row.srcKind)}</span></td>
+          <td><span class="tag ${row.passed ? "success" : "danger"}" style="font-size:10px;">${np}/${nf} ${row.passed ? "PASS" : "FAIL"}</span> ${flakeTag}</td>
+          <td><span class="tag ${row.mergeSt === "conflicts" ? "danger" : (row.mergeSt === "identical" ? "warning" : "")}" style="font-size:10px;">${escapeHtml(row.mergeSt)}</span></td>
+          <td style="font-family:var(--font-mono);">${row.rData.steps_total || 0}</td>
+          <td style="font-family:var(--font-mono);">$${Number(row.rData.cost_usd || 0).toFixed(2)}</td>
+          <td style="font-family:var(--font-mono);">${Number(row.rData.duration_seconds || 0).toFixed(1)}s</td>
+        `;
+        tr.addEventListener("click", () => {
+          activeStory = null;
+          compareRunName = null;
+          pairSelect.selectedIndex = row.pairIdx;
+          selectPair(row.pairIdx, row.rName, null);
+          browseModalBackdrop.classList.remove("open");
+        });
+        tbody.appendChild(tr);
+      });
+    }
+
+    function setupModalControls() {
+      document.getElementById("btnStoryHighlights").addEventListener("click", () => {
+        renderStoryModal();
+        storyModalBackdrop.classList.add("open");
+      });
+      document.getElementById("btnCloseStoryModal").addEventListener("click", () => {
+        storyModalBackdrop.classList.remove("open");
+      });
+      storyModalBackdrop.addEventListener("click", (e) => {
+        if (e.target === storyModalBackdrop) storyModalBackdrop.classList.remove("open");
+      });
+
+      document.getElementById("btnBrowseFilter").addEventListener("click", () => {
+        renderBrowseTable();
+        browseModalBackdrop.classList.add("open");
+      });
+      document.getElementById("btnCloseBrowseModal").addEventListener("click", () => {
+        browseModalBackdrop.classList.remove("open");
+      });
+      browseModalBackdrop.addEventListener("click", (e) => {
+        if (e.target === browseModalBackdrop) browseModalBackdrop.classList.remove("open");
+      });
+
+      ["filterModel", "filterTeamSize", "filterIntervention", "filterOutcome", "filterSource", "filterShowShards"].forEach(id => {
+        document.getElementById(id).addEventListener("change", () => {
+          if (id === "filterShowShards") renderPairOptions();
+          renderBrowseTable();
+        });
+      });
+      document.getElementById("filterSearch").addEventListener("input", renderBrowseTable);
+    }
+
+    // Scrubber Markers & Context-Aware Jump Moments
+    function renderMarkers() {
+      document.querySelectorAll("#scrubberTrack .marker").forEach(m => m.remove());
+      if (!replayData || !replayData.timeline || replayData.timeline.length <= 1) return;
+      const total = replayData.timeline.length;
+
+      replayData.timeline.forEach((frame, idx) => {
+        const pct = (idx / (total - 1)) * 100;
+        let cls = null;
+        if (frame.kind === "msg_sent" || frame.kind === "shared_log_post") cls = "marker-msg";
+        else if (frame.kind === "msg_delivered" && frame.delivery_status === "held") cls = "marker-held";
+        else if (frame.kind === "compaction") cls = "marker-compaction";
+        else if (frame.kind === "nudge") cls = "marker-nudge";
+        else if (frame.kind === "storm_event") {
+          const ev = frame.center && frame.center.active_storm_event;
+          if (ev && (ev.kind === "reject" || ev.kind === "would_reject" || ev.kind === "blocked_command")) cls = "marker-rollback";
+        } else if (frame.kind === "delm_event") {
+          const ev = frame.center && frame.center.active_delm_event;
+          if (ev && ev.kind === "wait" && ev.woke_by === "timeout") cls = "marker-delm-timeout";
+        }
+
+        if (cls) {
+          const m = document.createElement("div");
+          m.className = `marker ${cls}`;
+          m.style.left = `${pct}%`;
+          m.title = `${frame.description} (Frame ${idx + 1})`;
+          scrubberTrack.appendChild(m);
+        }
+      });
+    }
+
+    function renderJumpMoments() {
+      const cont = document.getElementById("jumpMomentsContainer");
+      cont.innerHTML = `<span>Jump to:</span>`;
+      if (!replayData) return;
+
+      const mode = replayData.channel_mode || "chat";
+      const pills = [];
+      if (mode === "shared_log") {
+        pills.push(["first_post", "First Post"], ["next_log_read", "Next Log Read"]);
+      } else if (mode === "delm") {
+        pills.push(["next_delm_timeout", "Next Wait Timeout"], ["first_delm_note", "First Board Note"]);
+      } else if (mode === "storm") {
+        pills.push(["next_rollback", "Next Rollback / Reject"], ["first_msg", "First Message"]);
+      } else if (mode !== "solo") {
+        pills.push(["first_msg", "First Message"], ["held", "Held Buffer"], ["flush", "Flush Boundary"]);
+      }
+      pills.push(["compaction", "Compaction"], ["submit", "Submission"]);
+
+      const runaways = (replayData.anomalies || []).filter(a => a.kind === "runaway_command_timeout" && a.agent_id && a.step);
+      if (runaways.length > 0) {
+        pills.push(["runaway", "Runaway Step"]);
+      }
+
+      pills.forEach(([key, label]) => {
+        const span = document.createElement("span");
+        span.className = "jump-pill";
+        span.textContent = label;
+        span.addEventListener("click", () => jumpTo(key));
+        cont.appendChild(span);
+      });
+    }
+
+    function jumpTo(momentType) {
+      if (!replayData || !replayData.timeline) return;
+      pause();
+      const tl = replayData.timeline;
+      let targetIdx = -1;
+
+      if (momentType === "first_msg") {
+        targetIdx = tl.findIndex(f => f.kind === "msg_sent");
+      } else if (momentType === "first_post") {
+        targetIdx = tl.findIndex(f => f.kind === "shared_log_post");
+      } else if (momentType === "next_log_read") {
+        targetIdx = tl.findIndex((f, i) => i > currentFrameIndex && f.kind === "shared_log_read");
+        if (targetIdx === -1) targetIdx = tl.findIndex(f => f.kind === "shared_log_read");
+      } else if (momentType === "next_delm_timeout") {
+        targetIdx = tl.findIndex((f, i) => {
+          if (i <= currentFrameIndex || f.kind !== "delm_event") return false;
+          const d = f.center && f.center.active_delm_event;
+          return d && d.kind === "wait" && d.woke_by === "timeout";
+        });
+        if (targetIdx === -1) {
+          targetIdx = tl.findIndex(f => {
+            const d = f.center && f.center.active_delm_event;
+            return f.kind === "delm_event" && d && d.kind === "wait" && d.woke_by === "timeout";
+          });
+        }
+      } else if (momentType === "first_delm_note") {
+        targetIdx = tl.findIndex(f => f.kind === "delm_event" && f.center && f.center.active_delm_event && f.center.active_delm_event.kind === "note");
+      } else if (momentType === "next_rollback") {
+        targetIdx = tl.findIndex((f, i) => {
+          if (i <= currentFrameIndex || f.kind !== "storm_event") return false;
+          const s = f.center && f.center.active_storm_event;
+          return s && (s.kind === "reject" || s.kind === "would_reject");
+        });
+        if (targetIdx === -1) {
+          targetIdx = tl.findIndex(f => {
+            const s = f.center && f.center.active_storm_event;
+            return f.kind === "storm_event" && s && (s.kind === "reject" || s.kind === "would_reject");
+          });
+        }
+      } else if (momentType === "held") {
+        targetIdx = tl.findIndex(f => {
+          const map = getFrameAgentMap(f);
+          return Object.values(map).some(af => (af.held_ids && af.held_ids.length > 0) || (af.held_inbox && af.held_inbox.length > 0));
+        });
+      } else if (momentType === "flush") {
+        targetIdx = tl.findIndex(f => f.kind === "msg_delivered" && f.delivery_status === "held");
+      } else if (momentType === "compaction") {
+        targetIdx = tl.findIndex((f, i) => i > currentFrameIndex && f.kind === "compaction");
+        if (targetIdx === -1) targetIdx = tl.findIndex(f => f.kind === "compaction");
+      } else if (momentType === "submit") {
+        targetIdx = tl.findIndex(f => {
+          if (f.kind !== "step") return false;
+          const map = getFrameAgentMap(f);
+          const state = resolveAgentState(f.agent, map[f.agent]);
+          return (state.command || "").includes("COMPLETE_TASK_AND_SUBMIT");
+        });
+      } else if (momentType === "runaway") {
+        const r = (replayData.anomalies || []).find(a => a.kind === "runaway_command_timeout" && a.agent_id && a.step);
+        if (r) {
+          jumpToAgentStep(r.agent_id, r.step);
+          return;
+        }
+      }
+
+      if (targetIdx !== -1) renderFrame(targetIdx);
+    }
+
+    function jumpToAgentStep(agentId, stepNum) {
+      if (!replayData || !replayData.timeline) return;
+      pause();
+      const agentIds = getReplayAgentIds();
+      if (agentIds.length >= 3 && n4LayoutMode === "pinned" && agentId !== pinnedLeftAgent && agentId !== pinnedRightAgent) {
+        pinnedRightAgent = agentId;
+        buildPanesLayout();
+        updateSwimlanePins();
+      }
+      const exactIdx = replayData.timeline.findIndex(f => {
+        const map = getFrameAgentMap(f);
+        return f.kind === "step" && f.agent === agentId && map[agentId] && map[agentId].step === Number(stepNum);
+      });
+      const fallbackIdx = exactIdx !== -1 ? exactIdx : replayData.timeline.findIndex(f => {
+        const map = getFrameAgentMap(f);
+        return map[agentId] && map[agentId].step >= Number(stepNum);
+      });
+      if (fallbackIdx !== -1) renderFrame(fallbackIdx);
+    }
+
+    // Playback & Keyboard Controls
+    function play() {
+      if (!replayData || !replayData.timeline) return;
+      isPlaying = true;
+      btnPlayPause.textContent = "■ Pause";
+      const intervalMs = Math.max(80, Math.floor(600 / playSpeed));
+      playInterval = setInterval(() => {
+        if (currentFrameIndex >= replayData.timeline.length - 1) {
+          pause();
+          return;
+        }
+        renderFrame(currentFrameIndex + 1);
+      }, intervalMs);
+    }
+
+    function pause() {
+      isPlaying = false;
+      btnPlayPause.textContent = "▶ Play";
+      if (playInterval) {
+        clearInterval(playInterval);
+        playInterval = null;
+      }
+    }
+
+    btnPlayPause.addEventListener("click", () => {
+      if (isPlaying) pause();
+      else play();
+    });
+    btnPrev.addEventListener("click", () => {
+      pause();
+      renderFrame(currentFrameIndex - 1);
+    });
+    btnNext.addEventListener("click", () => {
+      pause();
+      renderFrame(currentFrameIndex + 1);
+    });
+    speedSelect.addEventListener("change", (e) => {
+      playSpeed = parseFloat(e.target.value);
+      if (isPlaying) {
+        pause();
+        play();
+      }
+    });
+
+    function setupScrubberEvents() {
+      let isDragging = false;
+      function seek(e) {
+        if (!replayData || !replayData.timeline || replayData.timeline.length === 0) return;
+        const rect = scrubberTrack.getBoundingClientRect();
+        const pos = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
+        const frameIdx = Math.round(pos * (replayData.timeline.length - 1));
+        pause();
+        renderFrame(frameIdx);
+      }
+      scrubberTrack.addEventListener("mousedown", (e) => {
+        isDragging = true;
+        seek(e);
+      });
+      window.addEventListener("mousemove", (e) => {
+        if (isDragging) seek(e);
+      });
+      window.addEventListener("mouseup", () => { isDragging = false; });
+    }
+
+    function setupKeyboardControls() {
+      window.addEventListener("keydown", (e) => {
+        if (e.code === "Escape") {
+          storyModalBackdrop.classList.remove("open");
+          browseModalBackdrop.classList.remove("open");
+          return;
+        }
+        if (e.target.tagName === "INPUT" || e.target.tagName === "SELECT" || e.target.tagName === "TEXTAREA") return;
+        if (e.code === "Space") {
+          e.preventDefault();
+          if (isPlaying) pause();
+          else play();
+        } else if (e.code === "ArrowLeft") {
+          e.preventDefault();
+          pause();
+          renderFrame(currentFrameIndex - 1);
+        } else if (e.code === "ArrowRight") {
+          e.preventDefault();
+          pause();
+          renderFrame(currentFrameIndex + 1);
+        } else if (e.code === "Home") {
+          e.preventDefault();
+          pause();
+          renderFrame(0);
+        } else if (e.code === "End" && replayData && replayData.timeline) {
+          e.preventDefault();
+          pause();
+          renderFrame(replayData.timeline.length - 1);
+        }
+      });
+    }
+
+    function setupThemeToggle() {
+      const toggle = document.getElementById("themeToggle");
+      toggle.addEventListener("click", () => {
+        const curr = document.documentElement.getAttribute("data-theme") || "dark";
+        const next = curr === "dark" ? "light" : "dark";
+        document.documentElement.setAttribute("data-theme", next);
+        toggle.textContent = next === "dark" ? "Theme: Dark" : "Theme: Light";
+      });
+    }
+
+    init();
+  </script>
+</body>
+</html>
