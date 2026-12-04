@@ -11,6 +11,8 @@ import csv
 import json
 import re
 import shlex
+from collections.abc import Sequence
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any, Literal
@@ -18,6 +20,19 @@ from typing import Any, Literal
 from cooperbench.agents.mini_swe_agent_v2.agents.communication import (
     COMPACTION_BOARD_HEADING,
     classify_command,
+)
+
+from .interventions import (
+    DelmChannelData,
+    SharedLogChannelData,
+    StormChannelData,
+    classify_intervention,
+    detect_eval_anomalies,
+    extract_extended_config_flags,
+    has_timeout_flake_in_eval,
+    parse_delm_channel,
+    parse_shared_log_channel,
+    parse_storm_channel,
 )
 
 
@@ -44,6 +59,11 @@ MAIN_REPO_ROOT = _resolve_default_repo_root()
 # Regular expressions with re.VERBOSE for robust trajectory parsing.
 
 _SEND_WORD_RE = re.compile(r"(?<![\w-])send_message\b")
+_POST_LOG_WORD_RE = re.compile(r"(?<![\w-])post_log\b")
+_AGENT_TOKEN_RE = re.compile(r"^agent\d+$")
+_FEATURES_DIR_RE = re.compile(r"^f\d+(?:_f\d+)*$")
+_SHARD_RUN_RE = re.compile(r"[-_]shard\d+of\d+", re.IGNORECASE)
+_RUN_THINKING_RE = re.compile(r"(?:^|[-_])(low|medium|high)(?:$|[-_])")
 
 _SEND_HEREDOC_RE = re.compile(
     r"""
@@ -231,215 +251,427 @@ class AgentStep:
 def list_runs(
     logs_dir: Path | str | None = None,
     results_dir: Path | str | None = None,
+    extra_logs_dirs: Sequence[Path | str] | None = None,
 ) -> list[dict[str, Any]]:
-    """Returns a list of all cooperative benchmark runs with config badges and metrics."""
-    ld, rd = _resolve_dirs(logs_dir, results_dir)
+    """Returns all discovered benchmark runs across primary and extra log roots."""
+    ld, rd, extra_roots = _resolve_dirs(logs_dir, results_dir, extra_logs_dirs)
     discovered: dict[str, dict[str, Any]] = {}
 
-    if ld.exists():
-        for run_path in sorted(ld.iterdir()):
-            if not run_path.is_dir():
+    log_roots: list[tuple[Path, bool]] = [(ld, True), *((eld, False) for eld in extra_roots)]
+    candidate_runs: list[tuple[Path, Path, bool]] = []
+    seen_names: set[str] = set()
+    for root_dir, is_primary in log_roots:
+        if not _safe_exists(root_dir):
+            continue
+        root_entries, _ = _safe_iterdir(root_dir)
+        for run_path in sorted(root_entries):
+            if not _safe_is_dir(run_path):
                 continue
             run_name = run_path.name
-            config = _load_json(run_path / "config.json") or {}
-            summary = _load_json(run_path / "summary.json") or {}
-            launch = _load_json(run_path / "launch.json") or {}
-            setting = (
-                config.get("setting")
-                or launch.get("setting")
-                or summary.get("setting")
-                or ("team" if "team" in run_name else ("coop" if "coop" in run_name else "solo"))
-            )
-            if setting not in ("coop", "team") and "coop" not in run_name and "team" not in run_name:
+            if run_name in seen_names:
                 continue
+            seen_names.add(run_name)
+            candidate_runs.append((run_path, root_dir, is_primary))
 
-            config_flags = _extract_config_flags(launch, run_path)
-            git_enabled = bool(
-                launch["git_enabled"] if "git_enabled" in launch else (launch.get("git") or ("-git" in run_name))
-            )
-            headline = {
-                "both_passed_count": summary.get("both_passed_count", 0),
-                "total_pairs_count": summary.get("total_pairs_count", 0),
-                "pass_rate_both": summary.get("pass_rate_both", 0.0),
-                "total_messages_sent": summary.get("total_messages_sent", 0),
-                "total_cost_usd": summary.get("total_cost_usd", 0.0),
-            }
+    def _build_run_entry(item: tuple[Path, Path, bool]) -> dict[str, Any] | None:
+        run_path, root_dir, is_primary = item
+        run_name = run_path.name
+        config = _load_json(run_path / "config.json") or {}
+        summary = _load_json(run_path / "summary.json") or {}
+        launch = _load_json(run_path / "launch.json") or {}
 
-            discovered[run_name] = {
-                "run_name": run_name,
-                "setting": setting,
-                "model": _extract_model(run_name, config, launch, summary),
-                "subset": launch.get("subset") or ("flash_10" if "flash_10" in run_name else "core"),
-                "git_enabled": git_enabled,
-                "budgets": _extract_budgets(setting, launch),
-                "headline": headline,
-                "config_flags": config_flags,
-                "has_results_dir": False,
-            }
+        setting = _extract_run_setting(run_name, config, launch, summary, run_path=run_path)
+        if setting not in ("coop", "team", "solo"):
+            return None
 
-    if rd.exists():
-        for res_path in sorted(rd.iterdir()):
-            if not res_path.is_dir():
+        merged_meta = {**config, **summary, **launch}
+        config_flags = extract_extended_config_flags(merged_meta, run_path)
+        budgets = _extract_budgets(setting, merged_meta)
+        git_enabled = bool(
+            launch["git_enabled"]
+            if "git_enabled" in launch
+            else (launch.get("git") or config.get("git_enabled") or ("-git" in run_name))
+        )
+        headline = {
+            "both_passed_count": summary.get("both_passed_count", 0),
+            "total_pairs_count": summary.get("total_pairs_count", 0),
+            "pass_rate_both": summary.get("pass_rate_both", 0.0),
+            "total_messages_sent": summary.get("total_messages_sent", 0),
+            "total_cost_usd": summary.get("total_cost_usd", 0.0),
+        }
+
+        source_kind, source_label = _classify_run_source(run_path, root_dir, is_primary)
+        intervention, intervention_label = classify_intervention(run_name, setting, config_flags, merged_meta)
+        team_size, feature_count, perm_skipped = _inspect_run_tree(run_path, setting, config, summary, launch)
+        thinking_level = _extract_thinking_level(run_name, budgets)
+
+        return {
+            "run_name": run_name,
+            "setting": setting,
+            "model": _extract_model(run_name, config, launch, summary),
+            "subset": launch.get("subset")
+            or config.get("subset")
+            or ("flash_10" if "flash_10" in run_name else "core"),
+            "git_enabled": git_enabled,
+            "budgets": budgets,
+            "headline": headline,
+            "config_flags": config_flags,
+            "has_results_dir": False,
+            "team_size": team_size,
+            "feature_count": feature_count,
+            "intervention": intervention,
+            "intervention_label": intervention_label,
+            "source_kind": source_kind,
+            "source_label": source_label,
+            "is_shard": bool(_SHARD_RUN_RE.search(run_name)),
+            "thinking_level": thinking_level,
+            "permission_errors_skipped": perm_skipped,
+            "_log_dir": str(run_path),
+            "_raw_meta": merged_meta,
+        }
+
+    if len(candidate_runs) > 1:
+        with ThreadPoolExecutor(max_workers=min(16, len(candidate_runs))) as pool:
+            built_entries = list(pool.map(_build_run_entry, candidate_runs))
+    else:
+        built_entries = [_build_run_entry(c) for c in candidate_runs]
+
+    for entry in built_entries:
+        if entry is not None:
+            discovered[entry["run_name"]] = entry
+
+    if _safe_exists(rd):
+        res_entries, _ = _safe_iterdir(rd)
+        for res_path in sorted(res_entries):
+            if not _safe_is_dir(res_path):
                 continue
             run_name = res_path.name
             run_json = _load_json(res_path / "run.json") or {}
             if not run_json:
                 continue
             existing = discovered.get(run_name, {})
-            setting = (
-                run_json.get("setting")
-                or existing.get("setting")
-                or ("team" if "team" in run_name else ("coop" if "coop" in run_name else "solo"))
-            )
-            if setting not in ("coop", "team") and "coop" not in run_name and "team" not in run_name:
+            existing_log_path = Path(existing["_log_dir"]) if existing.get("_log_dir") else None
+            existing_raw_meta = existing.get("_raw_meta") if isinstance(existing.get("_raw_meta"), dict) else {}
+            merged_res_meta = {**existing_raw_meta, **run_json}
+            setting = _extract_run_setting(run_name, run_json, existing, run_path=existing_log_path)
+            if setting not in ("coop", "team", "solo"):
                 continue
 
             headline = run_json.get("headline") or existing.get("headline") or {}
-            config_flags = _extract_config_flags(run_json, ld / run_name if ld.exists() else None)
+            config_flags = extract_extended_config_flags(merged_res_meta, existing_log_path)
+            budgets = _extract_budgets(setting, merged_res_meta)
             git_raw = run_json.get("git_enabled")
             git_enabled = (
                 bool(git_raw) if git_raw is not None else bool(existing.get("git_enabled") or ("-git" in run_name))
             )
+            intervention, intervention_label = classify_intervention(run_name, setting, config_flags, merged_res_meta)
+            thinking_level = _extract_thinking_level(run_name, budgets) or existing.get("thinking_level")
+
             discovered[run_name] = {
                 "run_name": run_name,
                 "setting": setting,
                 "model": _extract_model(run_name, run_json, existing),
                 "subset": run_json.get("subset") or existing.get("subset", ""),
                 "git_enabled": git_enabled,
-                "budgets": _extract_budgets(setting, run_json),
+                "budgets": budgets,
                 "headline": headline,
                 "config_flags": config_flags,
                 "has_results_dir": True,
+                "team_size": existing.get("team_size")
+                or (1 if setting == "solo" else (4 if "team4" in run_name else 2)),
+                "feature_count": existing.get("feature_count") or (4 if "team4" in run_name else 2),
+                "intervention": intervention,
+                "intervention_label": intervention_label,
+                "source_kind": existing.get("source_kind", "local"),
+                "source_label": existing.get("source_label", "local"),
+                "is_shard": existing.get("is_shard", bool(_SHARD_RUN_RE.search(run_name))),
+                "thinking_level": thinking_level,
+                "permission_errors_skipped": existing.get("permission_errors_skipped", 0),
             }
 
-    return sorted(discovered.values(), key=lambda r: r["run_name"])
+    cleaned: list[dict[str, Any]] = []
+    for run in discovered.values():
+        run.pop("_log_dir", None)
+        run.pop("_raw_meta", None)
+        cleaned.append(run)
+    return sorted(cleaned, key=lambda r: r["run_name"])
 
 
 def list_pairs_index(
     logs_dir: Path | str | None = None,
     results_dir: Path | str | None = None,
+    extra_logs_dirs: Sequence[Path | str] | None = None,
 ) -> list[dict[str, Any]]:
-    """Returns a cross-run pair index mapping each replayable task pair to every local run that tested it."""
-    ld, rd = _resolve_dirs(logs_dir, results_dir)
-    runs = list_runs(ld, rd)
-    pair_map: dict[tuple[str, int, int, int], dict[str, Any]] = {}
+    """Returns a cross-run task index mapping each replayable task group to every run that executed it."""
+    ld, rd, extra_roots = _resolve_dirs(logs_dir, results_dir, extra_logs_dirs)
+    runs = list_runs(ld, rd, extra_roots)
+    run_dir_map = _build_run_dir_map(ld, extra_roots)
+    pair_map: dict[tuple[str, int, tuple[int, ...]], dict[str, Any]] = {}
 
+    scan_targets: list[tuple[dict[str, Any], Path]] = []
     for run in runs:
         run_name = run["run_name"]
-        run_log_dir = ld / run_name
-        if not run_log_dir.is_dir():
-            continue
-        pairs_data = _load_run_pairs(run_name, ld, rd)
+        run_log_dir = run_dir_map.get(run_name)
+        if run_log_dir is not None and _safe_is_dir(run_log_dir):
+            scan_targets.append((run, run_log_dir))
+
+    def _scan_one_run(item: tuple[dict[str, Any], Path]) -> tuple[dict[str, Any], list[dict[str, Any]]]:
+        run_item, r_log_dir = item
+        pairs_data, _ = _load_run_pairs(run_item["run_name"], r_log_dir, rd, run_setting=run_item["setting"])
+        return run_item, pairs_data
+
+    if len(scan_targets) > 1:
+        with ThreadPoolExecutor(max_workers=min(16, len(scan_targets))) as pool:
+            scanned_runs = list(pool.map(_scan_one_run, scan_targets))
+    else:
+        scanned_runs = [_scan_one_run(t) for t in scan_targets]
+
+    for run, pairs_data in scanned_runs:
+        run_name = run["run_name"]
         for p in pairs_data:
             repo = p["repo"]
             task_id = int(p["task_id"])
-            fa = int(p["feature_a"])
-            fb = int(p["feature_b"])
-            if not _find_pair_log_dir(run_log_dir, repo, task_id, fa, fb).exists():
+            feat_tuple = tuple(int(f) for f in p["features"])
+            if not feat_tuple:
                 continue
-            key = (repo, task_id, fa, fb)
+
+            key = (repo, task_id, feat_tuple)
             if key not in pair_map:
+                pair_id = f"{repo}:{task_id}:{'_'.join(f'f{f}' for f in feat_tuple)}"
                 pair_map[key] = {
                     "repo": repo,
                     "task_id": task_id,
-                    "feature_a": fa,
-                    "feature_b": fb,
-                    "pair_id": f"{repo}:{task_id}:f{fa}_f{fb}",
+                    "feature_a": feat_tuple[0],
+                    "feature_b": feat_tuple[1] if len(feat_tuple) >= 2 else None,
+                    "features": list(feat_tuple),
+                    "n_features": len(feat_tuple),
+                    "team_size_max": int(p.get("team_size") or run.get("team_size") or 2),
+                    "pair_id": pair_id,
                     "runs": {},
                 }
+            else:
+                pair_map[key]["team_size_max"] = max(
+                    int(pair_map[key]["team_size_max"]),
+                    int(p.get("team_size") or run.get("team_size") or 2),
+                )
+
             pair_map[key]["runs"][run_name] = {
                 "run_name": run_name,
                 "setting": run["setting"],
                 "git_enabled": run["git_enabled"],
                 "model": run["model"],
                 "budgets": run["budgets"],
-                "both_passed": p["both_passed"],
+                "both_passed": p["all_passed"],
+                "all_passed": p["all_passed"],
+                "n_passed": p["n_passed"],
+                "n_features": p["n_features"],
+                "feature_statuses": p["feature_statuses"],
                 "merge_status": p["merge_status"],
                 "messages_sent": p["messages_sent"],
                 "steps_total": p["steps_total"],
                 "cost_usd": p["cost_usd"],
                 "config_flags": run["config_flags"],
+                "team_size": p.get("team_size") or run["team_size"],
+                "intervention": run["intervention"],
+                "intervention_label": run["intervention_label"],
+                "source_kind": run["source_kind"],
+                "source_label": run["source_label"],
+                "has_timeout_flake": bool(p.get("has_timeout_flake", False)),
+                "duration_seconds": float(p.get("duration_seconds") or 0.0),
+                "is_shard": bool(run["is_shard"]),
             }
 
     return sorted(
         pair_map.values(),
-        key=lambda item: (item["repo"], item["task_id"], item["feature_a"], item["feature_b"]),
+        key=lambda item: (item["repo"], item["task_id"], tuple(item["features"])),
     )
+
+
+def load_story_traces(
+    logs_dir: Path | str | None = None,
+    results_dir: Path | str | None = None,
+    extra_logs_dirs: Sequence[Path | str] | None = None,
+    pairs_index: list[dict[str, Any]] | None = None,
+) -> list[dict[str, Any]]:
+    """Loads curated story_traces.json manifest and enriches entries with availability and run summaries."""
+    manifest_path = Path(__file__).resolve().parent / "story_traces.json"
+    raw_manifest = _load_json(manifest_path)
+    if not isinstance(raw_manifest, list):
+        return []
+
+    index_items = (
+        pairs_index
+        if pairs_index is not None
+        else list_pairs_index(logs_dir=logs_dir, results_dir=results_dir, extra_logs_dirs=extra_logs_dirs)
+    )
+    by_pair_id = {item["pair_id"]: item for item in index_items}
+    by_feature_set: dict[tuple[str, int, frozenset[int]], dict[str, Any]] = {
+        (item["repo"], int(item["task_id"]), frozenset(int(f) for f in item["features"])): item for item in index_items
+    }
+
+    enriched: list[dict[str, Any]] = []
+    for entry in raw_manifest:
+        if not isinstance(entry, dict):
+            continue
+        repo = str(entry.get("repo") or "")
+        task_id = int(entry.get("task_id") or 0)
+        features = [int(f) for f in (entry.get("features") or ())]
+        canonical_pair_id = f"{repo}:{task_id}:{'_'.join(f'f{f}' for f in features)}"
+        pair_entry = by_pair_id.get(canonical_pair_id) or by_feature_set.get((repo, task_id, frozenset(features)))
+
+        run_name = str(entry.get("run_name") or "")
+        compare_run_name = entry.get("compare_run_name")
+        runs_dict = pair_entry["runs"] if pair_entry else {}
+        available = run_name in runs_dict
+        compare_available = bool(compare_run_name and compare_run_name in runs_dict)
+        available_compare_runs = sorted(r for r in runs_dict if r != run_name)
+
+        enriched.append(
+            {
+                **entry,
+                "pair_id": pair_entry["pair_id"] if pair_entry else canonical_pair_id,
+                "available": available,
+                "compare_available": compare_available,
+                "run_summary": runs_dict.get(run_name),
+                "compare_summary": runs_dict.get(compare_run_name) if compare_run_name else None,
+                "available_compare_runs": available_compare_runs,
+            }
+        )
+
+    return sorted(enriched, key=lambda item: (int(item.get("order") or 999), str(item.get("id") or "")))
 
 
 def compile_pair_replay(
     run_name: str,
     repo: str,
     task_id: int | str,
-    features: list[int] | tuple[int, int] | str,
+    features: Sequence[int] | str,
     *,
     logs_dir: Path | str | None = None,
     results_dir: Path | str | None = None,
     dataset_dir: Path | str | None = None,
+    extra_logs_dirs: Sequence[Path | str] | None = None,
 ) -> dict[str, Any]:
-    """Compiles complete replay timeline, messages, diffs, and thread boards for one pair."""
-    ld, rd = _resolve_dirs(logs_dir, results_dir)
+    """Compiles complete replay timeline, messages, diffs, channels, and anomalies for one task group."""
+    ld, rd, extra_roots = _resolve_dirs(logs_dir, results_dir, extra_logs_dirs)
     dd = Path(dataset_dir) if dataset_dir else MAIN_REPO_ROOT / "dataset"
 
-    fa, fb = _parse_features_arg(features)
-    pair_dir = _find_pair_log_dir(ld / run_name, repo, int(task_id), fa, fb)
-    if not pair_dir.exists():
-        raise FileNotFoundError(f"Pair log directory not found for {run_name} {repo} {task_id} f{fa}_f{fb}")
+    feat_tuple = _parse_features_arg(features)
+    task_id_int = int(task_id)
+    run_log_dir, root_dir, is_primary = _find_run_log_dir(run_name, ld, extra_roots)
+    if run_log_dir is None:
+        raise FileNotFoundError(f"Run log directory not found for {run_name}")
+
+    pair_dir = _find_pair_log_dir(run_log_dir, repo, task_id_int, feat_tuple)
+    if not _safe_exists(pair_dir):
+        feat_str = "_".join(f"f{f}" for f in feat_tuple)
+        raise FileNotFoundError(f"Pair log directory not found for {run_name} {repo} {task_id_int} {feat_str}")
 
     result_data = _load_json(pair_dir / "result.json") or {}
     eval_data = _load_json(pair_dir / "eval.json") or {}
-    run_info = next((r for r in list_runs(ld, rd) if r["run_name"] == run_name), None)
-    run_log_dir = ld / run_name
     launch_fallback = _load_json(run_log_dir / "launch.json") or {}
     config_fallback = _load_json(run_log_dir / "config.json") or {}
-    setting = str(
-        (run_info or {}).get("setting")
-        or config_fallback.get("setting")
-        or launch_fallback.get("setting")
-        or ("team" if "team" in run_name else "coop")
+    summary_fallback = _load_json(run_log_dir / "summary.json") or {}
+    results_run_json = _load_json(rd / run_name / "run.json") or {}
+
+    merged_meta = {**config_fallback, **summary_fallback, **launch_fallback, **results_run_json}
+    setting = _extract_run_setting(
+        run_name,
+        results_run_json,
+        config_fallback,
+        launch_fallback,
+        summary_fallback,
+        result_data,
+        run_path=run_log_dir,
     )
     git_enabled = bool(
-        run_info["git_enabled"]
-        if run_info is not None
-        else (launch_fallback.get("git_enabled") or ("-git" in run_name))
+        launch_fallback["git_enabled"]
+        if "git_enabled" in launch_fallback
+        else (
+            results_run_json.get("git_enabled")
+            if "git_enabled" in results_run_json
+            else (launch_fallback.get("git") or config_fallback.get("git_enabled") or ("-git" in run_name))
+        )
     )
-    model = run_info["model"] if run_info is not None else _extract_model(run_name, config_fallback, launch_fallback)
-    budgets = run_info["budgets"] if run_info is not None else _extract_budgets(setting, launch_fallback)
-    config_flags = run_info["config_flags"] if run_info else _extract_config_flags(launch_fallback, run_log_dir)
+    model = _extract_model(run_name, config_fallback, launch_fallback, summary_fallback, results_run_json)
+    budgets = _extract_budgets(setting, merged_meta)
+    config_flags = extract_extended_config_flags(merged_meta, run_log_dir)
+    intervention, intervention_label = classify_intervention(run_name, setting, config_flags, merged_meta)
+    source_kind, source_label = _classify_run_source(run_log_dir, root_dir, is_primary)
 
-    t1_path = _resolve_traj_file(pair_dir, "agent1", fa)
-    t2_path = _resolve_traj_file(pair_dir, "agent2", fb)
+    agent_specs = _resolve_agent_specs(pair_dir, result_data, feat_tuple, setting)
+    agent_ids = [aid for aid, _ in agent_specs]
 
-    raw1 = _load_json(t1_path) or {}
-    raw2 = _load_json(t2_path) or {}
+    steps_by_agent: dict[str, list[AgentStep]] = {}
+    compactions_by_agent: dict[str, list[CompactionEvent]] = {}
+    nudges_by_agent: dict[str, list[NudgeEvent]] = {}
+    patches_by_agent: dict[str, str] = {}
+    agents_meta: dict[str, dict[str, Any]] = {}
 
-    turns1, compactions1 = _stitch_trajectory(raw1, "agent1")
-    turns2, compactions2 = _stitch_trajectory(raw2, "agent2")
+    raw_agents = result_data.get("agents")
+    raw_agents_dict = raw_agents if isinstance(raw_agents, dict) else {}
 
-    steps1, nudges1 = _extract_agent_steps(turns1, "agent1")
-    steps2, nudges2 = _extract_agent_steps(turns2, "agent2")
+    for agent_id, fid in agent_specs:
+        traj_path = _resolve_traj_file(pair_dir, agent_id, fid)
+        raw_traj = _load_json(traj_path) or {}
+        turns, compactions = _stitch_trajectory(raw_traj, agent_id)
+        steps, nudges = _extract_agent_steps(turns, agent_id)
+        patch_text = _load_patch(pair_dir, agent_id, fid)
 
-    messages = _match_and_reconstruct_messages(
-        steps1=steps1,
-        steps2=steps2,
+        steps_by_agent[agent_id] = steps
+        compactions_by_agent[agent_id] = compactions
+        nudges_by_agent[agent_id] = nudges
+        patches_by_agent[agent_id] = patch_text
+
+        agent_raw_meta = raw_agents_dict.get(agent_id) if isinstance(raw_agents_dict.get(agent_id), dict) else {}
+        agents_meta[agent_id] = {
+            "agent_id": agent_id,
+            "feature_id": fid,
+            "feature_ids": list(feat_tuple) if agent_id == "solo" else ([fid] if fid is not None else []),
+            "steps": len(steps),
+            "compactions": len(compactions),
+            "nudges": len(nudges),
+            "cost": float(agent_raw_meta.get("cost") or (steps[-1].cumulative_cost if steps else 0.0)),
+            "status": agent_raw_meta.get("status"),
+            "patch_lines": len(patch_text.splitlines()) if patch_text else 0,
+        }
+
+    messages = _match_and_reconstruct_messages_multi(steps_by_agent, config_flags)
+    shared_log_data = parse_shared_log_channel(pair_dir, steps_by_agent)
+    delm_data = parse_delm_channel(pair_dir)
+    storm_data = parse_storm_channel(pair_dir, result_data)
+    anomalies = detect_eval_anomalies(eval_data, steps_by_agent, result_data)
+    eval_summary = _normalize_eval_summary(eval_data, feat_tuple, result_data)
+    channel_mode = _resolve_channel_mode(
+        setting=setting,
+        agent_ids=agent_ids,
         config_flags=config_flags,
+        intervention=intervention,
+        shared_log_data=shared_log_data,
+        delm_data=delm_data,
+        storm_data=storm_data,
     )
 
-    timeline = _build_chronological_timeline(
-        steps1=steps1,
-        steps2=steps2,
+    timeline = _build_chronological_timeline_multi(
+        agent_ids=agent_ids,
+        steps_by_agent=steps_by_agent,
         messages=messages,
-        compactions1=compactions1,
-        compactions2=compactions2,
-        nudges1=nudges1,
-        nudges2=nudges2,
+        compactions_by_agent=compactions_by_agent,
+        nudges_by_agent=nudges_by_agent,
+        shared_log_data=shared_log_data,
+        delm_data=delm_data,
+        storm_data=storm_data,
     )
 
-    spec_a = _load_feature_spec(dd, repo, int(task_id), fa)
-    spec_b = _load_feature_spec(dd, repo, int(task_id), fb)
-
-    patch_a = _load_patch(pair_dir, "agent1", fa)
-    patch_b = _load_patch(pair_dir, "agent2", fb)
+    specs_by_feature = {str(fid): _load_feature_spec(dd, repo, task_id_int, fid) for fid in feat_tuple}
+    specs_legacy: dict[str, str] = {
+        "feature_a": specs_by_feature[str(feat_tuple[0])] if feat_tuple else "",
+        "feature_b": specs_by_feature[str(feat_tuple[1])] if len(feat_tuple) >= 2 else "",
+    }
+    for idx, fid in enumerate(feat_tuple):
+        if idx >= 2:
+            letter = chr(ord("a") + idx)
+            specs_legacy[f"feature_{letter}"] = specs_by_feature[str(fid)]
 
     return {
         "run_name": run_name,
@@ -448,26 +680,31 @@ def compile_pair_replay(
         "model": model,
         "budgets": budgets,
         "repo": repo,
-        "task_id": int(task_id),
-        "features": [fa, fb],
+        "task_id": task_id_int,
+        "features": list(feat_tuple),
         "config_flags": config_flags,
+        "agent_ids": agent_ids,
+        "agents_meta": agents_meta,
+        "team_size": len(agent_ids),
+        "intervention": intervention,
+        "intervention_label": intervention_label,
+        "source_kind": source_kind,
+        "source_label": source_label,
+        "channel_mode": channel_mode,
+        "specs_by_feature": specs_by_feature,
+        "eval_summary": eval_summary,
+        "shared_log": asdict(shared_log_data) if shared_log_data is not None else None,
+        "delm": asdict(delm_data) if delm_data is not None else None,
+        "storm": asdict(storm_data) if storm_data is not None else None,
+        "anomalies": [asdict(a) for a in anomalies],
         "result": result_data,
         "eval": eval_data,
-        "specs": {"feature_a": spec_a, "feature_b": spec_b},
-        "patches": {"agent1": patch_a, "agent2": patch_b},
+        "specs": specs_legacy,
+        "patches": patches_by_agent,
         "messages": [asdict(m) for m in messages],
-        "compactions": {
-            "agent1": [asdict(c) for c in compactions1],
-            "agent2": [asdict(c) for c in compactions2],
-        },
-        "nudges": {
-            "agent1": [asdict(n) for n in nudges1],
-            "agent2": [asdict(n) for n in nudges2],
-        },
-        "steps": {
-            "agent1": [_serialize_step(s) for s in steps1],
-            "agent2": [_serialize_step(s) for s in steps2],
-        },
+        "compactions": {aid: [asdict(c) for c in compactions_by_agent[aid]] for aid in agent_ids},
+        "nudges": {aid: [asdict(n) for n in nudges_by_agent[aid]] for aid in agent_ids},
+        "steps": {aid: [_serialize_step(s) for s in steps_by_agent[aid]] for aid in agent_ids},
         "timeline": timeline,
     }
 
@@ -490,14 +727,62 @@ def _serialize_step(step: AgentStep) -> dict[str, Any]:
     return data
 
 
-def _resolve_dirs(logs_dir: Path | str | None, results_dir: Path | str | None) -> tuple[Path, Path]:
+def _resolve_dirs(
+    logs_dir: Path | str | None,
+    results_dir: Path | str | None,
+    extra_logs_dirs: Sequence[Path | str] | None = None,
+) -> tuple[Path, Path, tuple[Path, ...]]:
     ld = Path(logs_dir) if logs_dir else MAIN_REPO_ROOT / "logs"
     rd = Path(results_dir) if results_dir else MAIN_REPO_ROOT / "results"
-    return ld, rd
+    extra: list[Path] = []
+    seen_resolved: set[Path] = {_safe_resolve(ld)}
+    for item in extra_logs_dirs or ():
+        cand = Path(item)
+        cand_res = _safe_resolve(cand)
+        if cand_res in seen_resolved:
+            continue
+        seen_resolved.add(cand_res)
+        extra.append(cand)
+    return ld, rd, tuple(extra)
 
 
-def _load_json(path: Path) -> dict[str, Any] | None:
-    if not path.exists():
+def _safe_resolve(path: Path) -> Path:
+    try:
+        return path.resolve()
+    except OSError:
+        return path
+
+
+def _safe_exists(path: Path) -> bool:
+    try:
+        return path.exists()
+    except OSError:
+        return False
+
+
+def _safe_is_dir(path: Path) -> bool:
+    try:
+        return path.is_dir()
+    except OSError:
+        return False
+
+
+def _safe_is_symlink(path: Path) -> bool:
+    try:
+        return path.is_symlink()
+    except OSError:
+        return False
+
+
+def _safe_iterdir(path: Path) -> tuple[list[Path], int]:
+    try:
+        return list(path.iterdir()), 0
+    except (PermissionError, OSError):
+        return [], 1
+
+
+def _load_json(path: Path) -> Any:
+    if not _safe_exists(path):
         return None
     try:
         with path.open("r", encoding="utf-8") as f:
@@ -506,14 +791,197 @@ def _load_json(path: Path) -> dict[str, Any] | None:
         return None
 
 
-def _parse_features_arg(features: list[int] | tuple[int, int] | str) -> tuple[int, int]:
-    if isinstance(features, (list, tuple)) and len(features) >= 2:
-        return int(features[0]), int(features[1])
-    if isinstance(features, str):
-        match = re.match(r"(?:f)?(\d+)[_-](?:f)?(\d+)", features)
-        if match:
-            return int(match.group(1)), int(match.group(2))
+def _as_int_or_none(val: Any) -> int | None:
+    if val is None or isinstance(val, bool):
+        return None
+    try:
+        return int(val)
+    except (TypeError, ValueError):
+        return None
+
+
+def _parse_features_arg(features: Sequence[int] | str) -> tuple[int, ...]:
+    if isinstance(features, (list, tuple)):
+        parsed = tuple(int(f) for f in features)
+        if parsed:
+            return parsed
+    elif isinstance(features, str):
+        raw = features.strip()
+        f_tokens = re.findall(r"(?:^|[,_\s-]+)f?(\d+)(?=$|[,_\s-]+)", raw)
+        if not f_tokens:
+            f_tokens = re.findall(r"(\d+)", raw)
+        if f_tokens:
+            return tuple(int(tok) for tok in f_tokens)
     raise ValueError(f"Cannot parse features from: {features}")
+
+
+def _extract_run_setting(
+    run_name: str,
+    *sources: dict[str, Any],
+    run_path: Path | None = None,
+) -> str:
+    for src in sources:
+        val = src.get("setting")
+        if isinstance(val, str) and val.strip():
+            return val.strip().lower()
+
+    if run_path is not None:
+        if _safe_is_dir(run_path / "coop"):
+            return "coop"
+        if _safe_is_dir(run_path / "solo"):
+            return "solo"
+        if _safe_is_dir(run_path / "team"):
+            return "team"
+
+    rlow = run_name.lower()
+    if rlow.startswith("solo") or "-solo" in rlow or "_solo" in rlow:
+        return "solo"
+    if rlow.startswith("coop") or "-coop" in rlow or "_coop" in rlow:
+        return "coop"
+    if rlow.startswith("team") or "-team" in rlow or "_team" in rlow:
+        # "team4" without explicit setting subdir defaults to coop unless top-level "team" dir was found above.
+        return "coop" if "team4" in rlow else "team"
+    if "delm" in rlow:
+        return "coop"
+    return "unknown"
+
+
+def _classify_run_source(
+    run_path: Path,
+    root_dir: Path,
+    is_primary: bool,
+) -> tuple[Literal["local", "symlink", "extra"], str]:
+    if is_primary:
+        if _safe_is_symlink(run_path):
+            return ("symlink", "shared")
+        return ("local", "local")
+
+    try:
+        home_dir = Path.home()
+    except Exception:
+        home_dir = None
+
+    if root_dir.name == "logs" and root_dir.parent.name:
+        if home_dir is not None and root_dir.parent == home_dir:
+            return ("extra", "extra")
+        return ("extra", root_dir.parent.name)
+    return ("extra", root_dir.name or "extra")
+
+
+def _extract_thinking_level(run_name: str, budgets: dict[str, Any]) -> str | None:
+    lvl = budgets.get("thinking_level")
+    if isinstance(lvl, str) and lvl.strip():
+        return lvl.strip().lower()
+    rlow = run_name.lower()
+    match = _RUN_THINKING_RE.search(rlow)
+    if match:
+        return match.group(1)
+    if "-ref" in rlow or rlow.endswith("-ref"):
+        return "medium"
+    return None
+
+
+def _inspect_run_tree(
+    run_path: Path,
+    setting: str,
+    config: dict[str, Any],
+    summary: dict[str, Any],
+    launch: dict[str, Any],
+) -> tuple[int, int, int]:
+    """Safely counts unreadable subdirectories and samples team_size / feature_count."""
+    perm_errors = 0
+    sample_team_size: int | None = _as_int_or_none(config.get("n_agents") or summary.get("n_agents"))
+    sample_feature_count: int | None = None
+
+    top_entries, top_err = _safe_iterdir(run_path)
+    perm_errors += top_err
+    setting_dirs = [d for d in top_entries if _safe_is_dir(d) and d.name in ("coop", "team", "solo")]
+    if not setting_dirs:
+        setting_dirs = [run_path]
+
+    found_sample = False
+    for sdir in setting_dirs:
+        if found_sample:
+            break
+        repos, repo_err = _safe_iterdir(sdir)
+        perm_errors += repo_err
+        for repo_dir in sorted(repos):
+            if found_sample:
+                break
+            if not _safe_is_dir(repo_dir) or repo_dir.name == "shared_log":
+                continue
+            tasks, task_err = _safe_iterdir(repo_dir)
+            perm_errors += task_err
+            for task_dir in sorted(tasks):
+                if found_sample:
+                    break
+                if not _safe_is_dir(task_dir):
+                    continue
+                leaf_dirs, leaf_err = _safe_iterdir(task_dir)
+                perm_errors += leaf_err
+                for leaf in sorted(leaf_dirs):
+                    if not _safe_is_dir(leaf) or not _FEATURES_DIR_RE.match(leaf.name):
+                        continue
+                    feats = re.findall(r"f(\d+)", leaf.name)
+                    if feats and sample_feature_count is None:
+                        sample_feature_count = len(feats)
+                    res_data = _load_json(leaf / "result.json")
+                    if isinstance(res_data, dict):
+                        res_feats = res_data.get("features")
+                        if isinstance(res_feats, list) and res_feats:
+                            sample_feature_count = len(res_feats)
+                        if sample_team_size is None:
+                            if setting == "solo" or res_data.get("setting") == "solo":
+                                sample_team_size = 1
+                            elif isinstance(res_data.get("agents"), (dict, list)) and res_data.get("agents"):
+                                sample_team_size = len(res_data["agents"])
+                    found_sample = True
+                    break
+
+    if sample_team_size is None:
+        if setting == "solo":
+            sample_team_size = 1
+        elif "team4" in run_path.name.lower():
+            sample_team_size = 4
+        elif sample_feature_count is not None:
+            sample_team_size = sample_feature_count
+        else:
+            sample_team_size = 2
+
+    if sample_feature_count is None:
+        if "team4" in run_path.name.lower() or "team4" in str(launch.get("subset") or "").lower():
+            sample_feature_count = 4
+        else:
+            sample_feature_count = max(sample_team_size, 2)
+
+    return sample_team_size, sample_feature_count, perm_errors
+
+
+def _build_run_dir_map(ld: Path, extra_roots: Sequence[Path]) -> dict[str, Path]:
+    run_dirs: dict[str, Path] = {}
+    for root in (ld, *extra_roots):
+        if not _safe_exists(root):
+            continue
+        entries, _ = _safe_iterdir(root)
+        for p in sorted(entries):
+            if _safe_is_dir(p) and p.name not in run_dirs:
+                run_dirs[p.name] = p
+    return run_dirs
+
+
+def _find_run_log_dir(
+    run_name: str,
+    ld: Path,
+    extra_roots: Sequence[Path],
+) -> tuple[Path | None, Path, bool]:
+    primary_cand = ld / run_name
+    if _safe_is_dir(primary_cand):
+        return primary_cand, ld, True
+    for root in extra_roots:
+        cand = root / run_name
+        if _safe_is_dir(cand):
+            return cand, root, False
+    return None, ld, True
 
 
 def _extract_model(run_name: str, *sources: dict[str, Any]) -> str:
@@ -527,6 +995,8 @@ def _extract_model(run_name: str, *sources: dict[str, Any]) -> str:
             cmd_match = _CLI_MODEL_RE.search(cmd_val)
             if cmd_match:
                 return cmd_match.group("model")
+    if "gemini-4-neon" in run_name:
+        return "gemini-4-neon"
     if "gemini-3-8-flash" in run_name or "-38-" in run_name:
         return "gemini-3.8-flash"
     if "gemini-3-1-flash-lite" in run_name:
@@ -550,148 +1020,512 @@ def _extract_budgets(setting: str, source_dict: dict[str, Any]) -> dict[str, Any
 
     default_name = "solo.yaml" if setting == "solo" else "coop.yaml"
     default_path = _HARNESS_CONFIG_DIR / default_name
-    defaults_text = default_path.read_text(encoding="utf-8") if default_path.exists() else ""
+    defaults_text = default_path.read_text(encoding="utf-8") if _safe_exists(default_path) else ""
     raw_conf = source_dict.get("agent_config")
     conf_text = raw_conf if isinstance(raw_conf, str) else ""
 
     step_match = _STEP_LIMIT_RE.search(conf_text) or _STEP_LIMIT_RE.search(defaults_text)
     comp_match = _COMPACTION_TRIGGER_RE.search(conf_text) or _COMPACTION_TRIGGER_RE.search(defaults_text)
     think_match = _THINKING_LEVEL_RE.search(conf_text)
+    think_val = think_match.group("val").lower() if think_match else None
+    if think_val is None and isinstance(source_dict.get("reasoning_effort"), str):
+        think_val = source_dict["reasoning_effort"].strip().lower()
     return {
         "step_limit": int(step_match.group("val")) if step_match else None,
         "compaction_token_trigger": int(comp_match.group("val")) if comp_match else None,
-        "thinking_level": think_match.group("val").lower() if think_match else None,
+        "thinking_level": think_val,
     }
 
 
 def _extract_config_flags(source_dict: dict[str, Any], run_log_dir: Path | None) -> dict[str, Any]:
-    flags = {
-        "delivery_timing": False,
-        "delivery_max_hold_steps": 4,
-        "delivery_boundary_mode": "natural",
-        "message_threading": False,
-        "thread_pin_mode": "every_turn",
-        "message_intents": False,
-        "intent_filter_fyi": False,
-        "intent_presubmit_check": False,
-        "step_counter": False,
+    return extract_extended_config_flags(source_dict, run_log_dir)
+
+
+def _normalize_eval_summary(
+    eval_data: dict[str, Any],
+    features_tuple: tuple[int, ...],
+    result_data: dict[str, Any],
+) -> dict[str, Any]:
+    """Normalizes 1-, 2-, and n-feature eval.json structures into a uniform summary."""
+    raw_fr = eval_data.get("feature_results")
+    fr_by_fid: dict[int, dict[str, Any]] = {}
+    ordered_raw: list[dict[str, Any]] = []
+
+    if isinstance(raw_fr, list):
+        for item in raw_fr:
+            if isinstance(item, dict):
+                ordered_raw.append(item)
+                fid = _as_int_or_none(item.get("feature_id"))
+                if fid is not None:
+                    fr_by_fid[fid] = item
+    elif isinstance(raw_fr, dict):
+        for key, item in raw_fr.items():
+            if isinstance(item, dict):
+                fid = _as_int_or_none(item.get("feature_id")) or _as_int_or_none(re.sub(r"\D", "", str(key)))
+                entry = {**item}
+                if fid is not None:
+                    entry.setdefault("feature_id", fid)
+                    fr_by_fid[fid] = entry
+                ordered_raw.append(entry)
+
+    # Support legacy feature1/feature2 dicts when feature_results is absent.
+    if not ordered_raw:
+        for legacy_idx, legacy_key in enumerate(("feature1", "feature2", "feature3", "feature4")):
+            sub = eval_data.get(legacy_key)
+            if isinstance(sub, dict):
+                fid = _as_int_or_none(sub.get("feature_id")) or (
+                    features_tuple[legacy_idx] if legacy_idx < len(features_tuple) else None
+                )
+                entry = {**sub}
+                if fid is not None:
+                    entry.setdefault("feature_id", fid)
+                    fr_by_fid[fid] = entry
+                ordered_raw.append(entry)
+
+    normalized_results: list[dict[str, Any]] = []
+    for idx, fid in enumerate(features_tuple):
+        raw_entry = fr_by_fid.get(fid)
+        if raw_entry is None and idx < len(ordered_raw) and _as_int_or_none(ordered_raw[idx].get("feature_id")) is None:
+            raw_entry = ordered_raw[idx]
+        if raw_entry is not None:
+            passed = bool(raw_entry.get("passed"))
+            test_out = raw_entry.get("test_output")
+            err = raw_entry.get("error")
+            normalized_results.append(
+                {
+                    "feature_id": fid,
+                    "passed": passed,
+                    "error": str(err) if err else None,
+                    "test_output": str(test_out)[:24_000] if isinstance(test_out, str) else "",
+                }
+            )
+        else:
+            normalized_results.append(
+                {
+                    "feature_id": fid,
+                    "passed": False,
+                    "error": None,
+                    "test_output": "",
+                }
+            )
+
+    has_explicit_fr = bool(ordered_raw)
+    n_features = len(features_tuple)
+    if has_explicit_fr:
+        n_passed = sum(1 for item in normalized_results if item["passed"])
+    else:
+        n_passed = _as_int_or_none(eval_data.get("n_passed")) or 0
+
+    if "all_passed" in eval_data:
+        all_passed = bool(eval_data["all_passed"])
+    elif "both_passed" in eval_data:
+        all_passed = bool(eval_data["both_passed"])
+    elif has_explicit_fr and n_features > 0:
+        all_passed = n_passed == n_features
+    else:
+        all_passed = False
+
+    merge_info = eval_data.get("merge")
+    merge_dict = merge_info if isinstance(merge_info, dict) else {}
+    merge_status = merge_dict.get("status")
+    if not merge_status:
+        merge_status = result_data.get("merge_status") or ("clean" if all_passed else "unknown")
+
+    conflict_pairs_raw = merge_dict.get("conflict_pairs") or []
+    conflict_pairs = list(conflict_pairs_raw) if isinstance(conflict_pairs_raw, list) else []
+
+    return {
+        "feature_results": normalized_results,
+        "all_passed": all_passed,
+        "n_passed": n_passed,
+        "n_features": n_features,
+        "merge_status": str(merge_status),
+        "merge_strategy": merge_dict.get("strategy"),
+        "conflict_pairs": conflict_pairs,
+        "conflict_at_agent": merge_dict.get("conflict_at_agent"),
     }
 
-    raw_conf = source_dict.get("agent_config") or source_dict.get("agent") or {}
-    if isinstance(raw_conf, str):
-        for line in raw_conf.splitlines():
-            line_s = line.strip()
-            for k in list(flags.keys()):
-                if line_s.startswith(f"{k}:"):
-                    val_str = line_s.split(":", 1)[1].strip().lower()
-                    if val_str in ("true", "yes"):
-                        flags[k] = True
-                    elif val_str in ("false", "no"):
-                        flags[k] = False
-                    elif val_str.isdigit():
-                        flags[k] = int(val_str)
-                    else:
-                        flags[k] = val_str
-    elif isinstance(raw_conf, dict):
-        for k in flags:
-            if k in raw_conf:
-                flags[k] = raw_conf[k]
 
-    cmd = str(source_dict.get("command") or "")
-    if "delivery-timing" in cmd or (run_log_dir and "delivery-timing" in run_log_dir.name):
-        flags["delivery_timing"] = True
-    if "threading" in cmd or (run_log_dir and "threading" in run_log_dir.name):
-        flags["message_threading"] = True
-    if "intents" in cmd or (run_log_dir and "intents" in run_log_dir.name):
-        flags["message_intents"] = True
-    if "stepcounter" in cmd or (run_log_dir and "stepcounter" in run_log_dir.name):
-        flags["step_counter"] = True
-    if "comm-combined" in cmd or (run_log_dir and "comm-combined" in run_log_dir.name):
-        flags["delivery_timing"] = True
-        flags["message_threading"] = True
-        flags["message_intents"] = True
-        flags["step_counter"] = True
+def _load_run_pairs(
+    run_name: str,
+    run_log_dir: Path,
+    results_dir: Path,
+    run_setting: str = "coop",
+) -> tuple[list[dict[str, Any]], int]:
+    """Loads per-task records by scanning run log dirs and reconciling optional pairs.csv rows."""
+    csv_by_exact: dict[tuple[str, int, tuple[int, ...]], dict[str, Any]] = {}
+    csv_by_prefix: dict[tuple[str, int], list[dict[str, Any]]] = {}
 
-    return flags
-
-
-def _load_run_pairs(run_name: str, logs_dir: Path, results_dir: Path) -> list[dict[str, Any]]:
     pairs_csv = results_dir / run_name / "pairs.csv"
-    if pairs_csv.exists():
-        pairs: list[dict[str, Any]] = []
-        with open(pairs_csv, encoding="utf-8") as f:
-            reader = csv.DictReader(f)
-            for row in reader:
-                pairs.append(
-                    {
-                        "repo": row["repo"],
-                        "task_id": int(row["task_id"]),
-                        "feature_a": int(row["feature_a"]),
-                        "feature_b": int(row["feature_b"]),
-                        "both_passed": row["both_passed"].lower() == "true",
-                        "merge_status": row.get("merge_status", "unknown"),
-                        "messages_sent": int(row.get("messages_sent") or 0),
-                        "steps_total": int(row.get("steps_total") or 0),
+    if _safe_exists(pairs_csv):
+        try:
+            with pairs_csv.open("r", encoding="utf-8") as f:
+                reader = csv.DictReader(f)
+                for row in reader:
+                    repo = str(row.get("repo") or "").strip()
+                    task_id = _as_int_or_none(row.get("task_id"))
+                    if not repo or task_id is None:
+                        continue
+                    feats_str = (row.get("features") or "").strip()
+                    if feats_str:
+                        feats = tuple(int(x) for x in re.findall(r"\d+", feats_str))
+                    else:
+                        fa = _as_int_or_none(row.get("feature_a"))
+                        fb = _as_int_or_none(row.get("feature_b"))
+                        if fa is not None and fb is not None:
+                            feats = (fa, fb)
+                        elif fa is not None:
+                            feats = (fa,)
+                        else:
+                            continue
+                    if not feats:
+                        continue
+
+                    both_val = str(row.get("both_passed") or row.get("all_passed") or "false").strip().lower() == "true"
+                    parsed_row = {
+                        "repo": repo,
+                        "task_id": task_id,
+                        "features": feats,
+                        "has_explicit_features_col": bool(feats_str),
+                        "both_passed": both_val,
+                        "feature_a_passed": row.get("feature_a_passed"),
+                        "feature_b_passed": row.get("feature_b_passed"),
+                        "features_passed": (row.get("features_passed") or "").strip(),
+                        "merge_status": row.get("merge_status") or "unknown",
+                        "messages_sent": int(float(row.get("messages_sent") or 0)),
+                        "steps_total": int(float(row.get("steps_total") or 0)),
                         "cost_usd": float(row.get("cost_usd") or 0.0),
+                        "duration_seconds": float(row.get("duration_s") or 0.0),
+                        "n_agents": _as_int_or_none(row.get("n_agents")),
                     }
-                )
-        return pairs
+                    csv_by_exact[(repo, task_id, feats)] = parsed_row
+                    csv_by_exact[(repo, task_id, tuple(sorted(feats)))] = parsed_row
+                    csv_by_prefix.setdefault((repo, task_id), []).append(parsed_row)
+        except Exception:
+            pass
 
-    run_log_dir = logs_dir / run_name
-    found_pairs: list[dict[str, Any]] = []
-    if not run_log_dir.exists():
-        return found_pairs
+    found: dict[tuple[str, int, tuple[int, ...]], dict[str, Any]] = {}
+    perm_errors = 0
 
-    for res_path in run_log_dir.glob("coop/*/*/*/result.json"):
-        res = _load_json(res_path) or {}
-        eval_p = res_path.parent / "eval.json"
-        ev = _load_json(eval_p) or {}
-        features = res.get("features") or [0, 0]
-        both_passed = bool(ev.get("both_passed"))
-        merge_info = ev.get("merge") or {}
-        merge_status = merge_info.get("status") or ("clean" if both_passed else "unknown")
+    top_entries, top_err = _safe_iterdir(run_log_dir)
+    perm_errors += top_err
+    setting_dirs = [d for d in top_entries if _safe_is_dir(d) and d.name in ("coop", "team", "solo")]
+    if not setting_dirs:
+        setting_dirs = [run_log_dir]
 
-        found_pairs.append(
-            {
-                "repo": res.get("repo", ""),
-                "task_id": int(res.get("task_id", 0)),
-                "feature_a": int(features[0]),
-                "feature_b": int(features[1]),
-                "both_passed": both_passed,
-                "merge_status": merge_status,
-                "messages_sent": int(res.get("messages_sent", 0)),
-                "steps_total": int(res.get("total_steps", 0)),
-                "cost_usd": float(res.get("total_cost", 0.0)),
-            }
-        )
-    return found_pairs
+    for sdir in setting_dirs:
+        repos, r_err = _safe_iterdir(sdir)
+        perm_errors += r_err
+        for repo_dir in repos:
+            if not _safe_is_dir(repo_dir):
+                continue
+            repo_name = repo_dir.name
+            if repo_name in ("shared_log",):
+                continue
+            tasks, t_err = _safe_iterdir(repo_dir)
+            perm_errors += t_err
+            for task_dir in tasks:
+                if not _safe_is_dir(task_dir):
+                    continue
+                task_num = _as_int_or_none(task_dir.name)
+                if task_num is None:
+                    continue
+                leaves, l_err = _safe_iterdir(task_dir)
+                perm_errors += l_err
+                for leaf in leaves:
+                    if not _safe_is_dir(leaf) or not _FEATURES_DIR_RE.match(leaf.name):
+                        continue
+
+                    dir_feats = tuple(int(x) for x in re.findall(r"f(\d+)", leaf.name))
+                    if not dir_feats:
+                        continue
+
+                    csv_row = csv_by_exact.get((repo_name, task_num, dir_feats)) or csv_by_exact.get(
+                        (repo_name, task_num, tuple(sorted(dir_feats)))
+                    )
+                    if csv_row is None:
+                        for cand in csv_by_prefix.get((repo_name, task_num), ()):
+                            if not cand["has_explicit_features_col"] and set(cand["features"]).issubset(set(dir_feats)):
+                                csv_row = cand
+                                break
+
+                    # Fast path when pairs.csv already carries run/eval summaries: avoid redundant JSON reads
+                    # unless we need multi-feature partial statuses or need to check clean-merge timeout flakes.
+                    if csv_row is not None:
+                        feats_tuple = csv_row["features"] if len(csv_row["features"]) >= len(dir_feats) else dir_feats
+                        all_passed = bool(csv_row["both_passed"])
+                        csv_merge = str(csv_row["merge_status"] or "unknown")
+                        fp_str = csv_row["features_passed"]
+                        n_passed_csv: int | None = None
+                        if "/" in fp_str:
+                            n_passed_csv = _as_int_or_none(fp_str.split("/", 1)[0])
+
+                        need_eval = False
+                        if not all_passed:
+                            if csv_merge in ("clean", "identical", "unknown"):
+                                need_eval = True
+                            elif len(feats_tuple) > 2 and (
+                                n_passed_csv is None or (0 < n_passed_csv < len(feats_tuple))
+                            ):
+                                need_eval = True
+
+                        ev: dict[str, Any] = {}
+                        if need_eval:
+                            raw_ev = _load_json(leaf / "eval.json")
+                            if isinstance(raw_ev, dict):
+                                ev = raw_ev
+
+                        if ev:
+                            eval_summary = _normalize_eval_summary(ev, feats_tuple, {})
+                            all_passed = bool(eval_summary["all_passed"])
+                            n_passed = int(eval_summary["n_passed"])
+                            feature_statuses = {
+                                str(item["feature_id"]): bool(item["passed"])
+                                for item in eval_summary["feature_results"]
+                            }
+                            merge_status = str(eval_summary["merge_status"])
+                            timeout_flake = has_timeout_flake_in_eval(ev)
+                        else:
+                            if all_passed:
+                                n_passed = len(feats_tuple)
+                                feature_statuses = {str(fid): True for fid in feats_tuple}
+                            elif len(feats_tuple) == 2 and csv_row.get("feature_a_passed") is not None:
+                                fa_ok = str(csv_row["feature_a_passed"]).strip().lower() == "true"
+                                fb_ok = str(csv_row.get("feature_b_passed") or "false").strip().lower() == "true"
+                                n_passed = int(fa_ok) + int(fb_ok)
+                                feature_statuses = {str(feats_tuple[0]): fa_ok, str(feats_tuple[1]): fb_ok}
+                            elif n_passed_csv == 0:
+                                n_passed = 0
+                                feature_statuses = {str(fid): False for fid in feats_tuple}
+                            else:
+                                n_passed = n_passed_csv or 0
+                                feature_statuses = {str(fid): False for fid in feats_tuple}
+                            merge_status = csv_merge
+                            timeout_flake = False
+
+                        is_solo = run_setting == "solo" or sdir.name == "solo"
+                        if is_solo:
+                            team_size = 1
+                        elif csv_row.get("n_agents"):
+                            team_size = int(csv_row["n_agents"])
+                        else:
+                            team_size = len(feats_tuple)
+
+                        found[(repo_name, task_num, feats_tuple)] = {
+                            "repo": repo_name,
+                            "task_id": task_num,
+                            "features": list(feats_tuple),
+                            "feature_a": feats_tuple[0],
+                            "feature_b": feats_tuple[1] if len(feats_tuple) >= 2 else None,
+                            "both_passed": all_passed,
+                            "all_passed": all_passed,
+                            "n_passed": n_passed,
+                            "n_features": len(feats_tuple),
+                            "feature_statuses": feature_statuses,
+                            "merge_status": merge_status,
+                            "messages_sent": int(csv_row["messages_sent"]),
+                            "steps_total": int(csv_row["steps_total"]),
+                            "cost_usd": float(csv_row["cost_usd"]),
+                            "duration_seconds": float(csv_row["duration_seconds"] or 0.0),
+                            "team_size": team_size,
+                            "has_timeout_flake": timeout_flake,
+                        }
+                        continue
+
+                    res = _load_json(leaf / "result.json") or {}
+                    ev = _load_json(leaf / "eval.json") or {}
+                    if not isinstance(res, dict):
+                        res = {}
+                    if not isinstance(ev, dict):
+                        ev = {}
+
+                    res_feats = res.get("features")
+                    if isinstance(res_feats, list) and res_feats:
+                        feats_tuple = tuple(int(x) for x in res_feats)
+                    else:
+                        feats_tuple = dir_feats
+
+                    if not feats_tuple:
+                        continue
+
+                    has_eval = bool(ev)
+                    eval_summary = _normalize_eval_summary(ev, feats_tuple, res) if has_eval else None
+                    if eval_summary is not None:
+                        all_passed = bool(eval_summary["all_passed"])
+                        n_passed = int(eval_summary["n_passed"])
+                        feature_statuses = {
+                            str(item["feature_id"]): bool(item["passed"]) for item in eval_summary["feature_results"]
+                        }
+                        merge_status = str(eval_summary["merge_status"])
+                    else:
+                        all_passed = False
+                        n_passed = 0
+                        feature_statuses = {str(fid): False for fid in feats_tuple}
+                        merge_status = "unknown"
+
+                    is_solo = run_setting == "solo" or res.get("setting") == "solo" or sdir.name == "solo"
+                    if is_solo:
+                        team_size = 1
+                    elif isinstance(res.get("agents"), (dict, list)) and res.get("agents"):
+                        team_size = len(res["agents"])
+                    else:
+                        team_size = len(feats_tuple)
+
+                    duration_val = float(
+                        res.get("duration_seconds")
+                        or res.get("total_duration_seconds")
+                        or res.get("wall_time")
+                        or res.get("duration_s")
+                        or 0.0
+                    )
+
+                    found[(repo_name, task_num, feats_tuple)] = {
+                        "repo": repo_name,
+                        "task_id": task_num,
+                        "features": list(feats_tuple),
+                        "feature_a": feats_tuple[0],
+                        "feature_b": feats_tuple[1] if len(feats_tuple) >= 2 else None,
+                        "both_passed": all_passed,
+                        "all_passed": all_passed,
+                        "n_passed": n_passed,
+                        "n_features": len(feats_tuple),
+                        "feature_statuses": feature_statuses,
+                        "merge_status": merge_status,
+                        "messages_sent": int(res.get("messages_sent") or 0),
+                        "steps_total": int(res.get("total_steps") or 0),
+                        "cost_usd": float(res.get("total_cost") or 0.0),
+                        "duration_seconds": duration_val,
+                        "team_size": team_size,
+                        "has_timeout_flake": has_timeout_flake_in_eval(ev) if has_eval else False,
+                    }
+
+    return list(found.values()), perm_errors
 
 
-def _find_pair_log_dir(run_log_dir: Path, repo: str, task_id: int, fa: int, fb: int) -> Path:
-    candidates = [
-        run_log_dir / "coop" / repo / str(task_id) / f"f{fa}_f{fb}",
-        run_log_dir / "coop" / repo / str(task_id) / f"f{fb}_f{fa}",
-        run_log_dir / "team" / repo / str(task_id) / f"f{fa}_f{fb}",
-        run_log_dir / "team" / repo / str(task_id) / f"f{fb}_f{fa}",
-        run_log_dir / repo / str(task_id) / f"f{fa}_f{fb}",
+def _find_pair_log_dir(
+    run_log_dir: Path,
+    repo: str,
+    task_id: int,
+    features_or_fa: Sequence[int] | int,
+    fb: int | None = None,
+) -> Path:
+    if isinstance(features_or_fa, int):
+        feat_tuple = (features_or_fa, fb) if fb is not None else (features_or_fa,)
+    else:
+        feat_tuple = tuple(int(f) for f in features_or_fa)
+
+    exact_name = "_".join(f"f{f}" for f in feat_tuple)
+    sorted_name = "_".join(f"f{f}" for f in sorted(feat_tuple))
+    names_to_try = [exact_name] if exact_name == sorted_name else [exact_name, sorted_name]
+    if len(feat_tuple) == 2:
+        rev_name = f"f{feat_tuple[1]}_f{feat_tuple[0]}"
+        if rev_name not in names_to_try:
+            names_to_try.append(rev_name)
+
+    base_parents = [
+        run_log_dir / "coop" / repo / str(task_id),
+        run_log_dir / "team" / repo / str(task_id),
+        run_log_dir / "solo" / repo / str(task_id),
+        run_log_dir / repo / str(task_id),
     ]
-    for c in candidates:
-        if c.exists():
-            return c
-    return candidates[0]
+    for parent in base_parents:
+        for name in names_to_try:
+            cand = parent / name
+            if _safe_exists(cand):
+                return cand
+        if _safe_is_dir(parent):
+            target_set = sorted(feat_tuple)
+            children, _ = _safe_iterdir(parent)
+            for child in sorted(children):
+                if _safe_is_dir(child) and _FEATURES_DIR_RE.match(child.name):
+                    child_feats = sorted(int(x) for x in re.findall(r"f(\d+)", child.name))
+                    if child_feats == target_set:
+                        return child
+    return base_parents[0] / exact_name
 
 
-def _resolve_traj_file(pair_dir: Path, agent_id: str, feature_id: int) -> Path:
-    candidates = [
-        pair_dir / f"{agent_id}_full_traj.json",
-        pair_dir / f"agent{feature_id}_full_traj.json",
-        pair_dir / f"{agent_id}_traj.json",
-        pair_dir / f"agent{feature_id}_traj.json",
-    ]
+def _resolve_agent_specs(
+    pair_dir: Path,
+    result_data: dict[str, Any],
+    features_tuple: tuple[int, ...],
+    setting: str,
+) -> list[tuple[str, int | None]]:
+    """Resolves ordered (agent_id, feature_id) pairs without conflating agent index and feature ID."""
+    raw_agents = result_data.get("agents")
+    has_solo_traj = _safe_exists(pair_dir / "solo_full_traj.json") or _safe_exists(pair_dir / "solo_traj.json")
+
+    if setting == "solo" or result_data.get("setting") == "solo" or (not raw_agents and has_solo_traj):
+        return [("solo", None)]
+
+    if isinstance(raw_agents, dict) and raw_agents:
+
+        def _agent_sort_key(aid: str) -> tuple[int, str]:
+            m = re.match(r"^agent(\d+)$", aid)
+            return (int(m.group(1)), aid) if m else (999, aid)
+
+        specs: list[tuple[str, int | None]] = []
+        for idx, aid in enumerate(sorted(raw_agents.keys(), key=_agent_sort_key)):
+            meta = raw_agents[aid]
+            fid = _as_int_or_none(meta.get("feature_id")) if isinstance(meta, dict) else None
+            if fid is None and idx < len(features_tuple):
+                fid = features_tuple[idx]
+            specs.append((aid, fid))
+        return specs
+
+    if isinstance(raw_agents, list) and raw_agents:
+        specs = []
+        for idx, item in enumerate(raw_agents):
+            if not isinstance(item, dict):
+                continue
+            aid = str(item.get("agent_id") or item.get("id") or f"agent{idx + 1}")
+            fid = _as_int_or_none(item.get("feature_id"))
+            if fid is None and idx < len(features_tuple):
+                fid = features_tuple[idx]
+            specs.append((aid, fid))
+        if specs:
+            return specs
+
+    return [(f"agent{idx + 1}", fid) for idx, fid in enumerate(features_tuple)]
+
+
+def _resolve_channel_mode(
+    *,
+    setting: str,
+    agent_ids: list[str],
+    config_flags: dict[str, Any],
+    intervention: str,
+    shared_log_data: SharedLogChannelData | None,
+    delm_data: DelmChannelData | None,
+    storm_data: StormChannelData | None,
+) -> Literal["chat", "shared_log", "delm", "storm", "solo"]:
+    if setting == "solo" or agent_ids == ["solo"]:
+        return "solo"
+    if shared_log_data is not None or config_flags.get("shared_log") or "shared-log" in intervention:
+        return "shared_log"
+    if delm_data is not None or config_flags.get("delm") or "delm" in intervention:
+        return "delm"
+    if storm_data is not None or config_flags.get("storm") or "storm" in intervention:
+        return "storm"
+    return "chat"
+
+
+def _resolve_traj_file(pair_dir: Path, agent_id: str, feature_id: int | None) -> Path:
+    """Resolves trajectory file carefully respecting positional full-traj vs feature-id uncompacted names."""
+    if agent_id == "solo":
+        candidates = [
+            pair_dir / "solo_full_traj.json",
+            pair_dir / "solo_traj.json",
+        ]
+    else:
+        candidates = [pair_dir / f"{agent_id}_full_traj.json"]
+        if feature_id is not None:
+            candidates.append(pair_dir / f"agent{feature_id}_traj.json")
+        candidates.append(pair_dir / f"{agent_id}_traj.json")
+
     for c in candidates:
-        if c.exists():
+        if _safe_exists(c):
             return c
-    return candidates[2]
+    return candidates[-1]
 
 
 def _stitch_trajectory(
@@ -900,7 +1734,7 @@ def _parse_nudge(content: str, agent_id: str, step: int, ts: float) -> NudgeEven
 def _classify_action(cmd: str | None) -> str:
     if not cmd or not cmd.strip():
         return "none"
-    if _SEND_WORD_RE.search(cmd):
+    if _SEND_WORD_RE.search(cmd) or _POST_LOG_WORD_RE.search(cmd):
         return "message"
     return classify_command(cmd).value
 
@@ -938,30 +1772,33 @@ def _match_and_reconstruct_messages(
     steps2: list[AgentStep],
     config_flags: dict[str, Any],
 ) -> list[MessageEvent]:
-    """Matches outgoing send_message calls to recipient delivery steps with buffer tracking."""
+    """Backward-compatible two-agent wrapper for general multi-agent message matching."""
+    return _match_and_reconstruct_messages_multi(
+        {"agent1": steps1, "agent2": steps2},
+        config_flags,
+    )
+
+
+def _match_and_reconstruct_messages_multi(
+    steps_by_agent: dict[str, list[AgentStep]],
+    config_flags: dict[str, Any],
+) -> list[MessageEvent]:
+    """Matches outgoing send_message calls across n agents to recipient delivery steps."""
     raw_sends: list[dict[str, Any]] = []
 
-    for s in steps1:
-        if s.command and _SEND_WORD_RE.search(s.command):
-            calls = _parse_send_calls(s.command, s.output, s.agent_id, s.step_number, s.timestamp)
-            raw_sends.extend(calls)
-
-    for s in steps2:
-        if s.command and _SEND_WORD_RE.search(s.command):
-            calls = _parse_send_calls(s.command, s.output, s.agent_id, s.step_number, s.timestamp)
-            raw_sends.extend(calls)
+    for steps in steps_by_agent.values():
+        for s in steps:
+            if s.command and _SEND_WORD_RE.search(s.command):
+                calls = _parse_send_calls(s.command, s.output, s.agent_id, s.step_number, s.timestamp)
+                raw_sends.extend(calls)
 
     raw_sends.sort(key=lambda m: m["sent_at"])
 
-    # Map recipient steps.
-    receiver_steps_map = {"agent1": steps1, "agent2": steps2}
-
-    # Assign sequential message IDs if missing.
     matched: list[MessageEvent] = []
     for idx, send in enumerate(raw_sends, start=1):
         mid = send["id"] or f"m{idx}"
         recipient = send["recipient"]
-        rsteps = receiver_steps_map.get(recipient, [])
+        rsteps = steps_by_agent.get(recipient, [])
 
         # Find receiver step at send timestamp.
         r_step_at_send = 0
@@ -1037,14 +1874,18 @@ def _parse_send_calls(
     calls: list[dict[str, Any]] = []
 
     confirm_meta: dict[str, str] = {}
+    confirm_recipients: list[str] = []
     for line in output.splitlines():
         m = _TOOL_CONFIRM_RE.search(line)
-        if m and m.group("meta"):
-            for part in m.group("meta").split(","):
-                part_s = part.strip()
-                if ":" in part_s:
-                    k, v = part_s.split(":", 1)
-                    confirm_meta[k.strip().lower()] = v.strip()
+        if m:
+            if m.group("recipient"):
+                confirm_recipients.append(m.group("recipient").strip())
+            if m.group("meta"):
+                for part in m.group("meta").split(","):
+                    part_s = part.strip()
+                    if ":" in part_s:
+                        k, v = part_s.split(":", 1)
+                        confirm_meta[k.strip().lower()] = v.strip()
 
     # Extract bodies from heredocs or quoted strings.
     bodies: list[tuple[str, str]] = []
@@ -1056,10 +1897,9 @@ def _parse_send_calls(
             bodies.append((match.group("header"), b))
 
     if not bodies:
-        # Fallback regex
         bodies.append(("", ""))
 
-    for header, body in bodies:
+    for body_idx, (header, body) in enumerate(bodies):
         wait = "--wait" in header or "--wait" in cmd
         resolve = "--resolve" in header or "--resolve" in cmd or confirm_meta.get("thread", "").endswith("resolved")
         reply_to = None
@@ -1075,14 +1915,21 @@ def _parse_send_calls(
 
         mid = confirm_meta.get("id")
 
-        recipient = "agent2" if sender == "agent1" else "agent1"
+        recipient: str | None = None
         try:
             tokens = shlex.split(header)
             for t in tokens:
-                if t in ("agent1", "agent2"):
+                if _AGENT_TOKEN_RE.match(t):
                     recipient = t
+                    break
         except Exception:
             pass
+        if recipient is None and body_idx < len(confirm_recipients):
+            recipient = confirm_recipients[body_idx]
+        if recipient is None and confirm_recipients:
+            recipient = confirm_recipients[0]
+        if recipient is None:
+            recipient = "agent2" if sender == "agent1" else "agent1"
 
         calls.append(
             {
@@ -1205,6 +2052,19 @@ def _determine_hold_and_flush_reasons(
     return hold_reason, flush_reason
 
 
+_TIMELINE_KIND_ORDER = {
+    "step": 0,
+    "msg_sent": 1,
+    "msg_delivered": 2,
+    "compaction": 3,
+    "nudge": 4,
+    "shared_log_post": 5,
+    "shared_log_read": 6,
+    "delm_event": 7,
+    "storm_event": 8,
+}
+
+
 def _build_chronological_timeline(
     steps1: list[AgentStep],
     steps2: list[AgentStep],
@@ -1214,13 +2074,40 @@ def _build_chronological_timeline(
     nudges1: list[NudgeEvent],
     nudges2: list[NudgeEvent],
 ) -> list[dict[str, Any]]:
-    """Builds discrete timeline frames for frontend scrubbing 0..T-1."""
+    """Backward-compatible two-agent wrapper around incremental multi-agent timeline builder."""
+    return _build_chronological_timeline_multi(
+        agent_ids=["agent1", "agent2"],
+        steps_by_agent={"agent1": steps1, "agent2": steps2},
+        messages=messages,
+        compactions_by_agent={"agent1": compactions1, "agent2": compactions2},
+        nudges_by_agent={"agent1": nudges1, "agent2": nudges2},
+        shared_log_data=None,
+        delm_data=None,
+        storm_data=None,
+    )
+
+
+def _build_chronological_timeline_multi(
+    *,
+    agent_ids: list[str],
+    steps_by_agent: dict[str, list[AgentStep]],
+    messages: list[MessageEvent],
+    compactions_by_agent: dict[str, list[CompactionEvent]],
+    nudges_by_agent: dict[str, list[NudgeEvent]],
+    shared_log_data: SharedLogChannelData | None,
+    delm_data: DelmChannelData | None,
+    storm_data: StormChannelData | None,
+) -> list[dict[str, Any]]:
+    """Builds discrete timeline frames 0..T-1 in O(T) using incremental cursor state."""
     events: list[dict[str, Any]] = []
 
-    for s in steps1:
-        events.append({"ts": s.timestamp, "kind": "step", "agent": "agent1", "step_num": s.step_number, "data": s})
-    for s in steps2:
-        events.append({"ts": s.timestamp, "kind": "step", "agent": "agent2", "step_num": s.step_number, "data": s})
+    for aid in agent_ids:
+        for s in steps_by_agent.get(aid, ()):
+            events.append({"ts": s.timestamp, "kind": "step", "agent": aid, "step_num": s.step_number, "data": s})
+        for c in compactions_by_agent.get(aid, ()):
+            events.append({"ts": c.timestamp, "kind": "compaction", "agent": aid, "data": c})
+        for n in nudges_by_agent.get(aid, ()):
+            events.append({"ts": n.timestamp, "kind": "nudge", "agent": aid, "data": n})
 
     for m in messages:
         events.append({"ts": m.sent_at, "kind": "msg_sent", "agent": m.sender, "msg_id": m.id, "data": m})
@@ -1229,110 +2116,189 @@ def _build_chronological_timeline(
                 {"ts": m.delivered_at, "kind": "msg_delivered", "agent": m.recipient, "msg_id": m.id, "data": m}
             )
 
-    for c in compactions1:
-        events.append({"ts": c.timestamp, "kind": "compaction", "agent": "agent1", "data": c})
-    for c in compactions2:
-        events.append({"ts": c.timestamp, "kind": "compaction", "agent": "agent2", "data": c})
+    if shared_log_data is not None:
+        for entry in shared_log_data.entries:
+            events.append({"ts": entry.timestamp, "kind": "shared_log_post", "agent": entry.sender, "data": entry})
+        for read_ev in shared_log_data.reads:
+            events.append(
+                {"ts": read_ev.timestamp, "kind": "shared_log_read", "agent": read_ev.agent_id, "data": read_ev}
+            )
 
-    for n in nudges1:
-        events.append({"ts": n.timestamp, "kind": "nudge", "agent": "agent1", "data": n})
-    for n in nudges2:
-        events.append({"ts": n.timestamp, "kind": "nudge", "agent": "agent2", "data": n})
+    if delm_data is not None:
+        for delm_ev in delm_data.events:
+            events.append({"ts": delm_ev.timestamp, "kind": "delm_event", "agent": delm_ev.actor, "data": delm_ev})
 
-    events.sort(key=lambda e: (e["ts"], 0 if e["kind"] == "step" else 1))
+    if storm_data is not None:
+        for storm_ev in storm_data.events:
+            events.append(
+                {"ts": storm_ev.timestamp, "kind": "storm_event", "agent": storm_ev.agent_id, "data": storm_ev}
+            )
+
+    events.sort(key=lambda e: (e["ts"], _TIMELINE_KIND_ORDER.get(e["kind"], 9)))
+
+    sorted_steps = {aid: sorted(steps_by_agent.get(aid, ()), key=lambda s: s.timestamp) for aid in agent_ids}
+    sorted_comps = {aid: sorted(compactions_by_agent.get(aid, ()), key=lambda c: c.timestamp) for aid in agent_ids}
+    step_ptrs = {aid: 0 for aid in agent_ids}
+    curr_steps = {aid: 0 for aid in agent_ids}
+    comp_ptrs = {aid: 0 for aid in agent_ids}
+    comp_counts = {aid: 0 for aid in agent_ids}
+
+    msgs_by_sent = sorted(messages, key=lambda m: m.sent_at)
+    msgs_by_deliv = sorted([m for m in messages if m.delivered_at is not None], key=lambda m: float(m.delivered_at))
+    sent_ptr = 0
+    deliv_ptr = 0
+    visible_msg_ids: list[str] = []
+    visible_msg_status: dict[str, str] = {}
+    held_by_agent: dict[str, list[str]] = {aid: [] for aid in agent_ids}
+
+    threads: dict[str, ThreadEntry] = {}
+    shared_log_count = 0
+    shared_log_read_counts: dict[str, int] = {}
+    shared_log_chars_ingested = 0
+    delm_event_count = 0
+    delm_waits = 0
+    delm_timeouts = 0
+    delm_waited_seconds = 0.0
+    storm_event_count = 0
+    storm_rejects = 0
+    storm_would_rejects = 0
+    storm_blocked = 0
 
     frames: list[dict[str, Any]] = []
-    threads: dict[str, ThreadEntry] = {}
-
     for idx, ev in enumerate(events):
         curr_ts = ev["ts"]
-        if ev["kind"] == "msg_sent":
-            _apply_message_to_threads(threads, ev["data"])
+        kind = ev["kind"]
+        ev_data = ev["data"]
 
-        # Current state for Agent 1.
-        a1_steps_so_far = [s for s in steps1 if s.timestamp <= curr_ts]
-        a1_curr_step = a1_steps_so_far[-1] if a1_steps_so_far else None
-        a1_compactions = sum(1 for c in compactions1 if c.timestamp <= curr_ts)
-        a1_held_ids = [
-            m.id
-            for m in messages
-            if m.recipient == "agent1"
-            and m.delivery_status == "held"
-            and m.sent_at <= curr_ts
-            and (m.delivered_at is None or m.delivered_at > curr_ts)
-        ]
+        if kind == "msg_sent":
+            _apply_message_to_threads(threads, ev_data)
+        elif kind == "shared_log_post":
+            shared_log_count += 1
+        elif kind == "shared_log_read":
+            shared_log_read_counts[ev_data.read_kind] = shared_log_read_counts.get(ev_data.read_kind, 0) + 1
+            shared_log_chars_ingested += int(ev_data.chars_ingested)
+        elif kind == "delm_event":
+            delm_event_count += 1
+            if ev_data.kind == "wait":
+                delm_waits += 1
+                if ev_data.woke_by == "timeout":
+                    delm_timeouts += 1
+                if ev_data.wait_actual is not None:
+                    delm_waited_seconds += float(ev_data.wait_actual)
+        elif kind == "storm_event":
+            storm_event_count += 1
+            if ev_data.kind == "reject":
+                storm_rejects += 1
+            elif ev_data.kind == "would_reject":
+                storm_would_rejects += 1
+            elif ev_data.kind == "blocked_command":
+                storm_blocked += 1
 
-        # Current state for Agent 2.
-        a2_steps_so_far = [s for s in steps2 if s.timestamp <= curr_ts]
-        a2_curr_step = a2_steps_so_far[-1] if a2_steps_so_far else None
-        a2_compactions = sum(1 for c in compactions2 if c.timestamp <= curr_ts)
-        a2_held_ids = [
-            m.id
-            for m in messages
-            if m.recipient == "agent2"
-            and m.delivery_status == "held"
-            and m.sent_at <= curr_ts
-            and (m.delivered_at is None or m.delivered_at > curr_ts)
-        ]
+        for aid in agent_ids:
+            s_list = sorted_steps[aid]
+            sp = step_ptrs[aid]
+            while sp < len(s_list) and s_list[sp].timestamp <= curr_ts:
+                curr_steps[aid] = s_list[sp].step_number
+                sp += 1
+            step_ptrs[aid] = sp
 
-        # Center pane visible message references with live status at curr_ts.
-        sent_so_far = [m for m in messages if m.sent_at <= curr_ts]
-        center_msgs = []
-        for m in sent_so_far:
+            c_list = sorted_comps[aid]
+            cp = comp_ptrs[aid]
+            while cp < len(c_list) and c_list[cp].timestamp <= curr_ts:
+                comp_counts[aid] += 1
+                cp += 1
+            comp_ptrs[aid] = cp
+
+        while sent_ptr < len(msgs_by_sent) and msgs_by_sent[sent_ptr].sent_at <= curr_ts:
+            m = msgs_by_sent[sent_ptr]
             if m.delivery_status == "filtered_fyi":
-                live_status = "filtered_fyi"
-            elif m.delivered_at is not None and curr_ts >= m.delivered_at:
-                live_status = "delivered"
+                status = "filtered_fyi"
+            elif m.delivered_at is not None and m.delivered_at <= curr_ts:
+                status = "delivered"
             elif m.delivery_status == "held":
-                live_status = "held"
+                status = "held"
+                held_list = held_by_agent.setdefault(m.recipient, [])
+                if m.id not in held_list:
+                    held_list.append(m.id)
             elif m.delivery_status == "undelivered_peer_exited":
-                live_status = "undelivered_peer_exited"
+                status = "undelivered_peer_exited"
             else:
-                live_status = "in_transit"
-            center_msgs.append({"id": m.id, "live_status": live_status})
+                status = "in_transit"
+            visible_msg_ids.append(m.id)
+            visible_msg_status[m.id] = status
+            sent_ptr += 1
 
-        frames.append(
-            {
-                "frame_index": idx,
-                "timestamp": curr_ts,
-                "kind": ev["kind"],
-                "agent": ev.get("agent"),
-                "delivery_status": ev["data"].delivery_status if ev["kind"] == "msg_delivered" else None,
-                "description": _format_event_description(ev),
-                "agent1": {
-                    "step": a1_curr_step.step_number if a1_curr_step else 0,
-                    "compactions": a1_compactions,
-                    "held_ids": a1_held_ids,
-                },
-                "agent2": {
-                    "step": a2_curr_step.step_number if a2_curr_step else 0,
-                    "compactions": a2_compactions,
-                    "held_ids": a2_held_ids,
-                },
-                "center": {
-                    "messages": center_msgs,
-                    "threads": [
-                        {
-                            "thread_id": t.thread_id,
-                            "status": t.status,
-                            "last_sender": t.last_sender,
-                            "last_summary": t.last_summary,
-                        }
-                        for t in threads.values()
-                    ],
-                    "active_nudge": (
-                        {"kind": ev["data"].kind, "message": ev["data"].message[:120]}
-                        if ev["kind"] == "nudge"
-                        else None
-                    ),
-                    "active_compaction": (
-                        {"agent_id": ev["data"].agent_id, "summary": ev["data"].summary[:120]}
-                        if ev["kind"] == "compaction"
-                        else None
-                    ),
-                },
+        while deliv_ptr < len(msgs_by_deliv) and float(msgs_by_deliv[deliv_ptr].delivered_at) <= curr_ts:
+            m = msgs_by_deliv[deliv_ptr]
+            if visible_msg_status.get(m.id) != "filtered_fyi":
+                visible_msg_status[m.id] = "delivered"
+            held_list = held_by_agent.get(m.recipient)
+            if held_list and m.id in held_list:
+                held_list.remove(m.id)
+            deliv_ptr += 1
+
+        center_msgs = [{"id": mid, "live_status": visible_msg_status[mid]} for mid in visible_msg_ids]
+        agents_frame = {
+            aid: {
+                "step": curr_steps[aid],
+                "compactions": comp_counts[aid],
+                "held_ids": list(held_by_agent[aid]),
             }
-        )
+            for aid in agent_ids
+        }
+
+        frame_dict: dict[str, Any] = {
+            "frame_index": idx,
+            "timestamp": curr_ts,
+            "kind": kind,
+            "agent": ev.get("agent"),
+            "delivery_status": ev_data.delivery_status if kind == "msg_delivered" else None,
+            "description": _format_event_description(ev),
+            "agents": agents_frame,
+            "center": {
+                "messages": center_msgs,
+                "threads": [
+                    {
+                        "thread_id": t.thread_id,
+                        "status": t.status,
+                        "last_sender": t.last_sender,
+                        "last_summary": t.last_summary,
+                    }
+                    for t in threads.values()
+                ],
+                "active_nudge": (
+                    {
+                        "agent_id": ev.get("agent"),
+                        "kind": ev_data.kind,
+                        "message": ev_data.message[:120],
+                    }
+                    if kind == "nudge"
+                    else None
+                ),
+                "active_compaction": (
+                    {"agent_id": ev_data.agent_id, "summary": ev_data.summary[:120]} if kind == "compaction" else None
+                ),
+                "shared_log_count": shared_log_count,
+                "shared_log_read_counts": dict(shared_log_read_counts),
+                "shared_log_chars_ingested": shared_log_chars_ingested,
+                "active_shared_log_read": asdict(ev_data) if kind == "shared_log_read" else None,
+                "delm_event_count": delm_event_count,
+                "delm_waits": delm_waits,
+                "delm_timeouts": delm_timeouts,
+                "delm_waited_seconds": round(delm_waited_seconds, 2),
+                "active_delm_event": asdict(ev_data) if kind == "delm_event" else None,
+                "storm_event_count": storm_event_count,
+                "storm_rejects": storm_rejects,
+                "storm_would_rejects": storm_would_rejects,
+                "storm_blocked": storm_blocked,
+                "active_storm_event": asdict(ev_data) if kind == "storm_event" else None,
+            },
+        }
+        if "agent1" in agents_frame:
+            frame_dict["agent1"] = agents_frame["agent1"]
+        if "agent2" in agents_frame:
+            frame_dict["agent2"] = agents_frame["agent2"]
+        frames.append(frame_dict)
 
     return frames
 
@@ -1380,6 +2346,14 @@ def _format_event_description(ev: dict[str, Any]) -> str:
         return f"{agent} context compaction ({data.summary[:30]}...)"
     if kind == "nudge":
         return f"{agent} harness nudge: {data.kind}"
+    if kind == "shared_log_post":
+        return f"{agent} posted #{data.seq_str} [{data.tag}]: {data.message[:50]}"
+    if kind == "shared_log_read":
+        return f"{agent} {data.read_kind} comms.log ({data.chars_ingested} chars)"
+    if kind == "delm_event":
+        return f"{agent} DeLM {data.kind}: {data.summary[:60]}"
+    if kind == "storm_event":
+        return f"{agent} STORM {data.kind}: {data.summary[:60]}"
     return f"{agent} {kind}"
 
 
@@ -1390,18 +2364,21 @@ def _load_feature_spec(dataset_dir: Path, repo: str, task_id: int, feature_id: i
         dataset_dir / repo / f"task{task_id}" / f"feature_{feature_id}.md",
     ]
     for c in candidates:
-        if c.exists():
+        if _safe_exists(c):
             return c.read_text(encoding="utf-8")
     return f"# Feature {feature_id}\n(Specification file not found in {dataset_dir})"
 
 
-def _load_patch(pair_dir: Path, agent_id: str, feature_id: int) -> str:
-    candidates = [
-        pair_dir / f"{agent_id}.patch",
-        pair_dir / f"agent{feature_id}.patch",
-        pair_dir / f"agent{agent_id}.patch",
-    ]
+def _load_patch(pair_dir: Path, agent_id: str, feature_id: int | None) -> str:
+    if agent_id == "solo":
+        candidates = [pair_dir / "solo.patch"]
+    else:
+        candidates = []
+        if feature_id is not None:
+            candidates.append(pair_dir / f"agent{feature_id}.patch")
+        candidates.append(pair_dir / f"{agent_id}.patch")
+        candidates.append(pair_dir / f"agent{agent_id}.patch")
     for c in candidates:
-        if c.exists():
+        if _safe_exists(c):
             return c.read_text(encoding="utf-8")
     return ""

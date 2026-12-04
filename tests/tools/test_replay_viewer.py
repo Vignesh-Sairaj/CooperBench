@@ -8,15 +8,19 @@ tracking, real run compilation, and HTTP API endpoints.
 from __future__ import annotations
 
 import json
+import os
+import re
 import socket
 import threading
 from http.server import ThreadingHTTPServer
 from pathlib import Path
+from typing import Any
 from urllib.error import HTTPError
 from urllib.request import urlopen
 
 import pytest
 
+from tools.replay_viewer import export_static_site as pkg_export_static_site
 from tools.replay_viewer.compiler import (
     CompactionEvent,
     MessageEvent,
@@ -28,8 +32,20 @@ from tools.replay_viewer.compiler import (
     compile_pair_replay,
     list_pairs_index,
     list_runs,
+    load_story_traces,
 )
-from tools.replay_viewer.server import ReplayRequestHandler
+from tools.replay_viewer.interventions import classify_intervention, extract_extended_config_flags
+from tools.replay_viewer.server import (
+    ReplayRequestHandler,
+    compact_replay_for_export,
+    export_static_html,
+    export_static_site,
+    resolve_extra_logs_dirs,
+    scrub_export_payload,
+)
+from tools.replay_viewer.server import (
+    main as server_main,
+)
 
 
 def test_classify_action() -> None:
@@ -821,3 +837,1382 @@ def test_timeline_deduplication_and_non_buffered_in_transit(synthetic_repo_root:
         assert frame["agent2"]["held_ids"] == []
         for cm in frame["center"]["messages"]:
             assert cm["live_status"] != "held"
+
+
+def _make_step_segment(steps_spec: list[tuple[str, float, str, int]], *, uncompacted: bool = False) -> dict[str, Any]:
+    """Builds a minimal synthetic trajectory structure for replay viewer tests."""
+    messages: list[dict[str, Any]] = [
+        {"role": "system", "content": "system prompt"},
+        {"role": "user", "content": "implement assigned feature"},
+    ]
+    for idx, (cmd, ts, output, rc) in enumerate(steps_spec, start=1):
+        messages.append(
+            {
+                "role": "assistant",
+                "content": f"step {idx}",
+                "extra": {
+                    "actions": [{"command": cmd}],
+                    "response": {
+                        "id": f"resp_{idx}",
+                        "usage": {"prompt_tokens": 100 + idx * 10, "completion_tokens": 15},
+                    },
+                    "timestamp": ts,
+                    "cost": round(0.05 * idx, 3),
+                },
+            }
+        )
+        messages.append(
+            {
+                "role": "tool",
+                "content": output,
+                "extra": {"returncode": rc, "raw_output": output},
+            }
+        )
+    if uncompacted:
+        return {"messages": messages, "info": {"exit_status": "Submitted"}}
+    return {"segments": [{"kind": "solver", "messages": messages}]}
+
+
+def test_n4_team_compilation_and_filename_quirk(tmp_path: Path) -> None:
+    """Verifies n=4 compilation and agent{idx}_full_traj.json vs agent{fid}_traj.json/patch mapping."""
+    logs_dir = tmp_path / "logs"
+    results_dir = tmp_path / "results"
+    dataset_dir = tmp_path / "dataset"
+
+    for fid in (1, 4, 6, 7):
+        fdir = dataset_dir / "click_task" / "task2068" / f"feature{fid}"
+        fdir.mkdir(parents=True, exist_ok=True)
+        (fdir / "feature.md").write_text(f"# Feature {fid}\nSpec {fid}", encoding="utf-8")
+
+    run_name = "coop-msa_v2-git-gemini-3-8-flash-team4_flash-ref"
+    run_dir = logs_dir / run_name
+    task_dir = run_dir / "coop" / "click_task" / "2068" / "f1_f4_f6_f7"
+    task_dir.mkdir(parents=True, exist_ok=True)
+
+    (run_dir / "config.json").write_text(
+        json.dumps({"setting": "coop", "model": "vertex_ai/gemini-3.8-flash", "n_agents": 4}),
+        encoding="utf-8",
+    )
+    (run_dir / "launch.json").write_text(
+        json.dumps(
+            {
+                "run_name": run_name,
+                "setting": "coop",
+                "git_enabled": True,
+                "agent_config": "step_limit: 500\ncompaction_token_trigger: 128000\nthinkingLevel: medium\n",
+            }
+        ),
+        encoding="utf-8",
+    )
+    (task_dir / "result.json").write_text(
+        json.dumps(
+            {
+                "repo": "click_task",
+                "task_id": 2068,
+                "features": [1, 4, 6, 7],
+                "setting": "coop",
+                "total_steps": 8,
+                "total_cost": 0.64,
+                "messages_sent": 1,
+                "duration_seconds": 420.5,
+                "agents": {
+                    "agent1": {"feature_id": 1, "steps": 2, "cost": 0.16, "status": "Submitted"},
+                    "agent2": {"feature_id": 4, "steps": 2, "cost": 0.16, "status": "Submitted"},
+                    "agent3": {"feature_id": 6, "steps": 2, "cost": 0.16, "status": "Submitted"},
+                    "agent4": {"feature_id": 7, "steps": 2, "cost": 0.16, "status": "Submitted"},
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+    (task_dir / "eval.json").write_text(
+        json.dumps(
+            {
+                "both_passed": False,
+                "n_passed": 3,
+                "merge": {"status": "clean", "strategy": "git_merge"},
+                "feature_results": [
+                    {"feature_id": 1, "passed": True, "test_output": "1 passed"},
+                    {"feature_id": 4, "passed": True, "test_output": "1 passed"},
+                    {"feature_id": 6, "passed": False, "error": "assertion failed", "test_output": "1 failed"},
+                    {"feature_id": 7, "passed": True, "test_output": "1 passed"},
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    # Positional full traj files vs feature-ID uncompacted traj & patch files quirk:
+    (task_dir / "agent1_full_traj.json").write_text(
+        json.dumps(_make_step_segment([("ls f1", 10.0, "ok", 0), ("pytest f1", 20.0, "ok", 0)])),
+        encoding="utf-8",
+    )
+    # agent2 (feature 4) has uncompacted agent4_traj.json + agent4.patch (NOT agent2_full_traj.json!).
+    (task_dir / "agent4_traj.json").write_text(
+        json.dumps(
+            _make_step_segment(
+                [
+                    ("send_message agent4 'syncing hunk'", 12.0, "Message sent to agent4 (id: m1)", 0),
+                    ("pytest f4", 22.0, "ok", 0),
+                ],
+                uncompacted=True,
+            )
+        ),
+        encoding="utf-8",
+    )
+    (task_dir / "agent3_full_traj.json").write_text(
+        json.dumps(_make_step_segment([("pytest f6", 15.0, "failed", 1)])),
+        encoding="utf-8",
+    )
+    # agent4 (feature 7) has positional agent4_full_traj.json + agent7.patch.
+    (task_dir / "agent4_full_traj.json").write_text(
+        json.dumps(_make_step_segment([("echo REAL_AGENT4_F7", 18.0, "REAL_AGENT4_F7", 0)])),
+        encoding="utf-8",
+    )
+    # Decoy agent7_full_traj.json must never be preferred over positional agent4_full_traj.json.
+    (task_dir / "agent7_full_traj.json").write_text(
+        json.dumps(_make_step_segment([("echo WRONG_DECOY", 99.0, "WRONG_DECOY", 0)])),
+        encoding="utf-8",
+    )
+
+    (task_dir / "agent1.patch").write_text("diff --git a/f1 b/f1\n+ feature 1 change\n", encoding="utf-8")
+    (task_dir / "agent4.patch").write_text("diff --git a/f4 b/f4\n+ feature 4 change\n", encoding="utf-8")
+    (task_dir / "agent6.patch").write_text("diff --git a/f6 b/f6\n+ feature 6 change\n", encoding="utf-8")
+    (task_dir / "agent7.patch").write_text("diff --git a/f7 b/f7\n+ feature 7 change\n", encoding="utf-8")
+
+    # Add a partial 2-column pairs.csv to confirm full 4-feature disk discovery wins.
+    res_run = results_dir / run_name
+    res_run.mkdir(parents=True, exist_ok=True)
+    (res_run / "pairs.csv").write_text(
+        "repo,task_id,feature_a,feature_b,both_passed,merge_status,messages_sent,steps_total,cost_usd\n"
+        "click_task,2068,1,4,false,clean,1,8,0.64\n",
+        encoding="utf-8",
+    )
+
+    runs = list_runs(logs_dir=logs_dir, results_dir=results_dir)
+    assert len(runs) == 1
+    assert runs[0]["team_size"] == 4
+    assert runs[0]["feature_count"] == 4
+    assert runs[0]["thinking_level"] == "medium"
+
+    pairs = list_pairs_index(logs_dir=logs_dir, results_dir=results_dir)
+    assert len(pairs) == 1
+    assert pairs[0]["pair_id"] == "click_task:2068:f1_f4_f6_f7"
+    assert pairs[0]["features"] == [1, 4, 6, 7]
+    assert pairs[0]["n_features"] == 4
+    assert pairs[0]["team_size_max"] == 4
+    run_entry = pairs[0]["runs"][run_name]
+    assert run_entry["n_passed"] == 3
+    assert run_entry["all_passed"] is False
+    assert run_entry["feature_statuses"] == {"1": True, "4": True, "6": False, "7": True}
+
+    replay = compile_pair_replay(
+        run_name=run_name,
+        repo="click_task",
+        task_id=2068,
+        features=[1, 4, 6, 7],
+        logs_dir=logs_dir,
+        results_dir=results_dir,
+        dataset_dir=dataset_dir,
+    )
+    assert replay["agent_ids"] == ["agent1", "agent2", "agent3", "agent4"]
+    assert replay["team_size"] == 4
+    assert "+ feature 4 change" in replay["patches"]["agent2"]
+    assert "+ feature 7 change" in replay["patches"]["agent4"]
+    assert replay["steps"]["agent2"][0]["command"].startswith("send_message agent4")
+    assert replay["steps"]["agent4"][0]["command"] == "echo REAL_AGENT4_F7"
+    assert replay["eval_summary"]["n_passed"] == 3
+    assert replay["eval_summary"]["n_features"] == 4
+    assert replay["messages"][0]["sender"] == "agent2"
+    assert replay["messages"][0]["recipient"] == "agent4"
+    last_frame = replay["timeline"][-1]
+    assert set(last_frame["agents"].keys()) == {"agent1", "agent2", "agent3", "agent4"}
+    assert last_frame["agent1"] == last_frame["agents"]["agent1"]
+    assert last_frame["agent2"] == last_frame["agents"]["agent2"]
+
+
+def test_solo_discovery_and_compilation(tmp_path: Path) -> None:
+    """Verifies n=1 solo run discovery and compilation for both 2-feature and 4-feature tasks."""
+    logs_dir = tmp_path / "logs"
+    results_dir = tmp_path / "results"
+    dataset_dir = tmp_path / "dataset"
+
+    run_name = "solo-msa_v2-gemini-3-8-flash-team4_flash-ref"
+    run_dir = logs_dir / run_name
+    run_dir.mkdir(parents=True, exist_ok=True)
+    (run_dir / "config.json").write_text(
+        json.dumps({"setting": "solo", "model": "vertex_ai/gemini-3.8-flash"}),
+        encoding="utf-8",
+    )
+
+    # 2-feature solo task with solo_full_traj.json
+    p2 = run_dir / "solo" / "click_task" / "10" / "f2_f5"
+    p2.mkdir(parents=True, exist_ok=True)
+    (p2 / "result.json").write_text(
+        json.dumps({"setting": "solo", "repo": "click_task", "task_id": 10, "features": [2, 5], "total_steps": 1}),
+        encoding="utf-8",
+    )
+    (p2 / "eval.json").write_text(
+        json.dumps(
+            {
+                "both_passed": True,
+                "feature_results": [{"feature_id": 2, "passed": True}, {"feature_id": 5, "passed": True}],
+            }
+        ),
+        encoding="utf-8",
+    )
+    (p2 / "solo_full_traj.json").write_text(
+        json.dumps(_make_step_segment([("pytest tests/test_2_5.py", 50.0, "2 passed", 0)])),
+        encoding="utf-8",
+    )
+    (p2 / "solo.patch").write_text("diff --git a/a.py b/a.py\n+ solo 2-feat\n", encoding="utf-8")
+
+    # 4-feature solo task with solo_traj.json
+    p4 = run_dir / "solo" / "click_task" / "20" / "f1_f4_f8_f11"
+    p4.mkdir(parents=True, exist_ok=True)
+    (p4 / "result.json").write_text(
+        json.dumps(
+            {"setting": "solo", "repo": "click_task", "task_id": 20, "features": [1, 4, 8, 11], "total_steps": 2}
+        ),
+        encoding="utf-8",
+    )
+    (p4 / "eval.json").write_text(
+        json.dumps(
+            {
+                "all_passed": True,
+                "n_passed": 4,
+                "feature_results": [{"feature_id": f, "passed": True} for f in (1, 4, 8, 11)],
+            }
+        ),
+        encoding="utf-8",
+    )
+    (p4 / "solo_traj.json").write_text(
+        json.dumps(_make_step_segment([("pytest tests/test_all.py", 60.0, "4 passed", 0)], uncompacted=True)),
+        encoding="utf-8",
+    )
+    (p4 / "solo.patch").write_text("diff --git a/b.py b/b.py\n+ solo 4-feat\n", encoding="utf-8")
+
+    runs = list_runs(logs_dir=logs_dir, results_dir=results_dir)
+    assert len(runs) == 1
+    assert runs[0]["setting"] == "solo"
+    assert runs[0]["team_size"] == 1
+    assert runs[0]["intervention"] == "solo"
+
+    pairs = list_pairs_index(logs_dir=logs_dir, results_dir=results_dir)
+    assert [p["pair_id"] for p in pairs] == ["click_task:10:f2_f5", "click_task:20:f1_f4_f8_f11"]
+
+    rep4 = compile_pair_replay(
+        run_name=run_name,
+        repo="click_task",
+        task_id=20,
+        features=[1, 4, 8, 11],
+        logs_dir=logs_dir,
+        results_dir=results_dir,
+        dataset_dir=dataset_dir,
+    )
+    assert rep4["agent_ids"] == ["solo"]
+    assert rep4["team_size"] == 1
+    assert rep4["channel_mode"] == "solo"
+    assert "+ solo 4-feat" in rep4["patches"]["solo"]
+    assert rep4["eval_summary"]["n_features"] == 4
+    assert rep4["eval_summary"]["all_passed"] is True
+    assert list(rep4["timeline"][-1]["agents"].keys()) == ["solo"]
+
+
+def test_shared_log_intents_and_factfail_channels(tmp_path: Path) -> None:
+    """Verifies post_log action classification, shared_log vs message_intents flags, and log read tracking."""
+    assert _classify_action("post_log --tag PROPOSAL 'Add helper'") == "message"
+
+    logs_dir = tmp_path / "logs"
+    results_dir = tmp_path / "results"
+    dataset_dir = tmp_path / "dataset"
+
+    intents_run = "coop-msa_v2-git-gemini-3-8-flash-team4_flash-ref-shared-log-intents"
+    factfail_run = "coop-msa_v2-git-gemini-3-8-flash-team4_flash-ref-shared-log-factfail"
+
+    for rname, taxonomy in ((intents_run, "intents"), (factfail_run, "delm")):
+        rdir = logs_dir / rname
+        tdir = rdir / "coop" / "typst_task" / "6554" / "f1_f5"
+        (tdir / "shared_log" / "meta").mkdir(parents=True, exist_ok=True)
+        (tdir / "shared_log" / "public").mkdir(parents=True, exist_ok=True)
+        (rdir / "launch.json").write_text(
+            json.dumps(
+                {
+                    "run_name": rname,
+                    "setting": "coop",
+                    "git_enabled": True,
+                    "agent_config": f"shared_log: true\nshared_log_taxonomy: {taxonomy}\n",
+                }
+            ),
+            encoding="utf-8",
+        )
+        (tdir / "result.json").write_text(
+            json.dumps(
+                {
+                    "repo": "typst_task",
+                    "task_id": 6554,
+                    "features": [1, 5],
+                    "agents": {"agent1": {"feature_id": 1}, "agent2": {"feature_id": 5}},
+                }
+            ),
+            encoding="utf-8",
+        )
+        (tdir / "eval.json").write_text(
+            json.dumps({"both_passed": taxonomy == "intents", "merge": {"status": "clean"}}),
+            encoding="utf-8",
+        )
+        posts = [
+            {
+                "seq": 1,
+                "seq_str": "0001",
+                "ts": 100.0,
+                "iso_ts": "2026-11-01T00:00:00Z",
+                "sender": "agent1",
+                "tag": "PROPOSAL" if taxonomy == "intents" else "FACT",
+                "taxonomy": taxonomy,
+                "msg": "Changing shared parser signature",
+            },
+            {
+                "seq": 2,
+                "seq_str": "0002",
+                "ts": 110.0,
+                "iso_ts": "2026-11-01T00:00:10Z",
+                "sender": "agent2",
+                "tag": "ACK" if taxonomy == "intents" else "FACT",
+                "taxonomy": taxonomy,
+                "msg": "Confirmed signature change",
+            },
+        ]
+        (tdir / "shared_log" / "meta" / "events.jsonl").write_text(
+            "\n".join(json.dumps(p) for p in posts) + "\n",
+            encoding="utf-8",
+        )
+        (tdir / "shared_log" / "public" / "comms.log").write_text(
+            "[#0001 2026-11-01T00:00:00Z agent1 PROPOSAL] Changing shared parser signature\n"
+            "[#0002 2026-11-01T00:00:10Z agent2 ACK] Confirmed signature change\n",
+            encoding="utf-8",
+        )
+        (tdir / "agent1_full_traj.json").write_text(
+            json.dumps(
+                _make_step_segment(
+                    [
+                        ("post_log --tag PROPOSAL 'Changing shared parser signature'", 100.0, "Posted #0001", 0),
+                        ("tail -n 20 /shared/comms.log", 115.0, "[#0002 ...] Confirmed", 0),
+                    ]
+                )
+            ),
+            encoding="utf-8",
+        )
+        (tdir / "agent2_full_traj.json").write_text(
+            json.dumps(
+                _make_step_segment(
+                    [
+                        ("cat /shared/comms.log && grep -n PROPOSAL /shared/comms.log", 105.0, "[#0001 ...] ...", 0),
+                        ("wc -l /shared/comms.log && sed -n '1,2p' /shared/comms.log", 112.0, "2 lines", 0),
+                    ]
+                )
+            ),
+            encoding="utf-8",
+        )
+
+    rep_intents = compile_pair_replay(
+        run_name=intents_run,
+        repo="typst_task",
+        task_id=6554,
+        features=(1, 5),
+        logs_dir=logs_dir,
+        results_dir=results_dir,
+        dataset_dir=dataset_dir,
+    )
+    assert rep_intents["config_flags"]["shared_log"] is True
+    assert rep_intents["config_flags"]["shared_log_taxonomy"] == "intents"
+    assert rep_intents["config_flags"]["message_intents"] is False
+    assert rep_intents["intervention"] == "shared-log-intents"
+    assert rep_intents["channel_mode"] == "shared_log"
+    assert rep_intents["shared_log"]["taxonomy"] == "intents"
+    assert rep_intents["shared_log"]["tag_counts"] == {"PROPOSAL": 1, "ACK": 1}
+    assert rep_intents["shared_log"]["read_counts"] == {"cat": 1, "grep": 1, "wc": 1, "sed": 1, "tail": 1}
+    assert rep_intents["shared_log"]["total_chars_ingested"] > 0
+    assert rep_intents["timeline"][-1]["center"]["shared_log_count"] == 2
+    assert rep_intents["timeline"][-1]["center"]["shared_log_chars_ingested"] > 0
+
+    rep_factfail = compile_pair_replay(
+        run_name=factfail_run,
+        repo="typst_task",
+        task_id=6554,
+        features=(1, 5),
+        logs_dir=logs_dir,
+        results_dir=results_dir,
+        dataset_dir=dataset_dir,
+    )
+    assert rep_factfail["intervention"] == "shared-log-factfail"
+    assert rep_factfail["shared_log"]["taxonomy"] == "delm"
+    assert rep_factfail["shared_log"]["tag_counts"] == {"FACT": 2}
+
+
+def test_delm_channel_and_extra_logs_dirs(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Verifies DeLM board parsing, wait/timeout telemetry, and multi-root extra logs resolution."""
+    primary_logs = tmp_path / "logs"
+    primary_logs.mkdir(parents=True, exist_ok=True)
+    extra_root = tmp_path / "paper-video" / "logs"
+    results_dir = tmp_path / "results"
+    dataset_dir = tmp_path / "dataset"
+
+    for run_name, prepop in (("flash-ref-delm", True), ("flash-ref-delm-no-queue", False)):
+        rdir = extra_root / run_name
+        tdir = rdir / "coop" / "typst_task" / "6554" / "f1_f9"
+        tdir.mkdir(parents=True, exist_ok=True)
+        (rdir / "config.json").write_text(
+            json.dumps(
+                {
+                    "setting": "coop",
+                    "model": "vertex_ai/gemini-3-flash-preview",
+                    "agent_framework": "delm_msa_v2",
+                    "prepopulate_queue": prepop,
+                }
+            ),
+            encoding="utf-8",
+        )
+        (tdir / "result.json").write_text(
+            json.dumps(
+                {
+                    "repo": "typst_task",
+                    "task_id": 6554,
+                    "features": [1, 9],
+                    "agents": {"agent1": {"feature_id": 1}, "agent2": {"feature_id": 9}},
+                }
+            ),
+            encoding="utf-8",
+        )
+        (tdir / "eval.json").write_text(
+            json.dumps({"both_passed": prepop, "merge": {"status": "identical" if prepop else "conflicts"}}),
+            encoding="utf-8",
+        )
+        (tdir / "agent1_full_traj.json").write_text(
+            json.dumps(_make_step_segment([("context.sh wait 25", 1000.0, "timeout", 0)])),
+            encoding="utf-8",
+        )
+        (tdir / "agent2_full_traj.json").write_text(
+            json.dumps(_make_step_segment([("context.sh post FACT 'done'", 1010.0, "ok", 0)])),
+            encoding="utf-8",
+        )
+        events = [
+            {
+                "sequence": 0,
+                "time_ns": 1_000_000_000_000,
+                "actor": "harness",
+                "kind": "session",
+                "payload": {"recorded_at_ns": 1_000_000_000_000, "prepopulate_queue": prepop},
+            },
+            {
+                "sequence": 1,
+                "time_ns": 1_000_100_000_000,
+                "actor": "harness",
+                "kind": "item",
+                "payload": {"text": "Implement feature 1"},
+            },
+            {
+                "sequence": 2,
+                "time_ns": 1_000_500_000_000,
+                "actor": "agent1",
+                "kind": "read",
+                "payload": {"after_sequence": 1},
+            },
+            {
+                "sequence": 3,
+                "time_ns": 1_001_000_000_000,
+                "actor": "agent1",
+                "kind": "reserve",
+                "payload": {"paths": ["crates/typst/src/lib.rs"]},
+            },
+            {
+                "sequence": 4,
+                "time_ns": 1_005_000_000_000,
+                "actor": "agent2",
+                "kind": "note",
+                "payload": {"category": "FACT", "text": "Reserved parser module"},
+            },
+            {
+                "sequence": 5,
+                "time_ns": 1_025_000_000_000,
+                "actor": "agent1",
+                "kind": "wait",
+                "payload": {"requested": 25.0, "waited": 25.0, "woke_by": "timeout"},
+            },
+        ]
+        if not prepop:
+            events.append(
+                {
+                    "sequence": 6,
+                    "time_ns": 1_050_000_000_000,
+                    "actor": "agent2",
+                    "kind": "wait",
+                    "payload": {"requested": 25.0, "waited": 25.0, "woke_by": "timeout"},
+                }
+            )
+        (tdir / "delm_board_events.json").write_text(
+            json.dumps(
+                {
+                    "prepopulate_queue": prepop,
+                    "preseed_max_sequence": 1 if prepop else 0,
+                    "summary": {"total_events": len(events), "timeouts": 1 if prepop else 2},
+                    "events": events,
+                }
+            ),
+            encoding="utf-8",
+        )
+
+    monkeypatch.setenv("COOPERBENCH_EXTRA_LOGS_DIRS", str(extra_root))
+    resolved = resolve_extra_logs_dirs()
+    assert resolved == (extra_root,)
+
+    runs = list_runs(logs_dir=primary_logs, results_dir=results_dir, extra_logs_dirs=resolved)
+    by_name = {r["run_name"]: r for r in runs}
+    assert by_name["flash-ref-delm"]["source_kind"] == "extra"
+    assert by_name["flash-ref-delm"]["source_label"] == "paper-video"
+    assert by_name["flash-ref-delm"]["intervention"] == "delm"
+    assert by_name["flash-ref-delm-no-queue"]["intervention"] == "delm-no-queue"
+    assert by_name["flash-ref-delm-no-queue"]["config_flags"]["delm_prepopulate_queue"] is False
+
+    rep = compile_pair_replay(
+        run_name="flash-ref-delm-no-queue",
+        repo="typst_task",
+        task_id=6554,
+        features=[1, 9],
+        logs_dir=primary_logs,
+        results_dir=results_dir,
+        dataset_dir=dataset_dir,
+        extra_logs_dirs=resolved,
+    )
+    assert rep["channel_mode"] == "delm"
+    assert rep["delm"]["prepopulate_queue"] is False
+    assert rep["delm"]["waits_total"] == 2
+    assert rep["delm"]["timeouts_total"] == 2
+    assert rep["delm"]["waited_seconds_total"] == 50.0
+    # High-volume read/session rows are omitted from display event stream.
+    assert all(ev["kind"] not in ("read", "session") for ev in rep["delm"]["events"])
+    assert rep["timeline"][-1]["center"]["delm_waits"] == 2
+    assert rep["timeline"][-1]["center"]["delm_timeouts"] == 2
+
+
+def test_storm_occ_and_soft_isolation_channels(tmp_path: Path) -> None:
+    """Verifies STORM OCC rollback and soft-isolation would_reject event parsing."""
+    logs_dir = tmp_path / "logs"
+    results_dir = tmp_path / "results"
+    dataset_dir = tmp_path / "dataset"
+
+    for run_name, occ_enabled in (
+        ("coop-msa_v2-gemini-3-8-flash-flash-ref-storm", True),
+        ("coop-msa_v2-gemini-3-8-flash-flash-ref-storm-soft", False),
+    ):
+        rdir = logs_dir / run_name
+        tdir = rdir / "coop" / "dirty_equals_task" / "43" / "f3_f7"
+        tdir.mkdir(parents=True, exist_ok=True)
+        (rdir / "launch.json").write_text(
+            json.dumps(
+                {
+                    "run_name": run_name,
+                    "setting": "coop",
+                    "agent_config": f"storm_state_mgmt: true\nstorm_occ: {'true' if occ_enabled else 'false'}\n",
+                }
+            ),
+            encoding="utf-8",
+        )
+        (tdir / "result.json").write_text(
+            json.dumps(
+                {
+                    "repo": "dirty_equals_task",
+                    "task_id": 43,
+                    "features": [3, 7],
+                    "agents": {"agent1": {"feature_id": 3}, "agent2": {"feature_id": 7}},
+                }
+            ),
+            encoding="utf-8",
+        )
+        (tdir / "eval.json").write_text(
+            json.dumps({"both_passed": not occ_enabled, "merge": {"status": "clean"}}),
+            encoding="utf-8",
+        )
+        (tdir / "agent1_full_traj.json").write_text(
+            json.dumps(_make_step_segment([("pytest tests/test_docs.py", 100.0, "ok", 0)])),
+            encoding="utf-8",
+        )
+        (tdir / "agent2_full_traj.json").write_text(
+            json.dumps(_make_step_segment([("pytest tests/test_docs.py", 105.0, "ok", 0)])),
+            encoding="utf-8",
+        )
+        storm_events = [
+            {"t": 99.0, "kind": "command", "agent": "agent1", "step": 1, "command": "ls"},
+            {
+                "t": 102.0,
+                "kind": "write",
+                "agent": "agent2",
+                "step": 2,
+                "writes": ["tests/test_docs.py"],
+            },
+            {
+                "t": 104.0,
+                "kind": "reject" if occ_enabled else "would_reject",
+                "agent": "agent1",
+                "step": 3,
+                "writes": ["dirty_equals/__init__.py"],
+                "rolled_back": ["dirty_equals/__init__.py"] if occ_enabled else [],
+                "stale_deps": [["tests/test_docs.py", 1, 2, "agent2"]],
+            },
+            {
+                "t": 106.0,
+                "kind": "blocked_command",
+                "agent": "agent1",
+                "step": 4,
+                "command": "rm -rf /tmp/lock",
+            },
+        ]
+        (tdir / "storm_events.json").write_text(
+            json.dumps(
+                {
+                    "occ": occ_enabled,
+                    "rollback": occ_enabled,
+                    "settings": {"occ": occ_enabled, "rollback": occ_enabled},
+                    "files_versioned": 2,
+                    "events": storm_events,
+                }
+            ),
+            encoding="utf-8",
+        )
+
+    rep_occ = compile_pair_replay(
+        run_name="coop-msa_v2-gemini-3-8-flash-flash-ref-storm",
+        repo="dirty_equals_task",
+        task_id=43,
+        features=(3, 7),
+        logs_dir=logs_dir,
+        results_dir=results_dir,
+        dataset_dir=dataset_dir,
+    )
+    assert rep_occ["intervention"] == "storm"
+    assert rep_occ["channel_mode"] == "storm"
+    assert rep_occ["storm"]["occ"] is True
+    assert rep_occ["storm"]["reject_count"] == 1
+    assert rep_occ["storm"]["blocked_command_count"] == 1
+    assert rep_occ["storm"]["files_versioned"] == 2
+    assert rep_occ["timeline"][-1]["center"]["storm_rejects"] == 1
+    assert rep_occ["timeline"][-1]["center"]["storm_blocked"] == 1
+
+    rep_soft = compile_pair_replay(
+        run_name="coop-msa_v2-gemini-3-8-flash-flash-ref-storm-soft",
+        repo="dirty_equals_task",
+        task_id=43,
+        features=(3, 7),
+        logs_dir=logs_dir,
+        results_dir=results_dir,
+        dataset_dir=dataset_dir,
+    )
+    assert rep_soft["intervention"] == "storm-soft"
+    assert rep_soft["config_flags"]["storm_occ"] is False
+    assert rep_soft["storm"]["would_reject_count"] == 1
+    assert rep_soft["storm"]["reject_count"] == 0
+    assert rep_soft["timeline"][-1]["center"]["storm_would_rejects"] == 1
+
+
+def test_prompt_norm_classification_and_identical_merge(tmp_path: Path) -> None:
+    """Verifies prompt-norm flags, intervention classification, gemini-4-neon, and identical merge."""
+    logs_dir = tmp_path / "logs"
+    results_dir = tmp_path / "results"
+    dataset_dir = tmp_path / "dataset"
+
+    flags_announce = extract_extended_config_flags({"agent_config": "announce_task_prompt: true\n"}, None)
+    assert classify_intervention("custom-run", "coop", flags_announce) == ("announce-task", "Announce Task")
+
+    flags_shared = extract_extended_config_flags({"agent_config": "allow_shared_code_prompt: true\n"}, None)
+    assert classify_intervention("custom-run", "coop", flags_shared) == ("allow-shared-code", "Allow Shared Code")
+
+    flags_collab = extract_extended_config_flags(
+        {"agent_config": "announce_task_prompt: true\nallow_shared_code_prompt: true\n"},
+        None,
+    )
+    assert classify_intervention("custom-run", "coop", flags_collab) == ("collab-prompt", "Collab Prompt")
+
+    run_name = "coop-msa_v2-git-gemini-4-neon-flash-ref-collab-prompt"
+    tdir = logs_dir / run_name / "coop" / "click_task" / "2068" / "f6_f7"
+    tdir.mkdir(parents=True, exist_ok=True)
+    (logs_dir / run_name / "launch.json").write_text(
+        json.dumps({"run_name": run_name, "setting": "coop", "git_enabled": True}),
+        encoding="utf-8",
+    )
+    (tdir / "result.json").write_text(
+        json.dumps(
+            {
+                "repo": "click_task",
+                "task_id": 2068,
+                "features": [6, 7],
+                "agents": {"agent1": {"feature_id": 6}, "agent2": {"feature_id": 7}},
+            }
+        ),
+        encoding="utf-8",
+    )
+    (tdir / "eval.json").write_text(
+        json.dumps(
+            {
+                "both_passed": True,
+                "merge": {"status": "identical", "strategy": "git_merge"},
+                "feature1": {"passed": True, "test_output": "ok"},
+                "feature2": {"passed": True, "test_output": "ok"},
+            }
+        ),
+        encoding="utf-8",
+    )
+    (tdir / "agent1_full_traj.json").write_text(
+        json.dumps(_make_step_segment([("pytest", 10.0, "ok", 0)])),
+        encoding="utf-8",
+    )
+    (tdir / "agent2_full_traj.json").write_text(
+        json.dumps(_make_step_segment([("pytest", 12.0, "ok", 0)])),
+        encoding="utf-8",
+    )
+
+    rep = compile_pair_replay(
+        run_name=run_name,
+        repo="click_task",
+        task_id=2068,
+        features=(6, 7),
+        logs_dir=logs_dir,
+        results_dir=results_dir,
+        dataset_dir=dataset_dir,
+    )
+    assert rep["model"] == "gemini-4-neon"
+    assert rep["intervention"] == "collab-prompt"
+    assert rep["config_flags"]["announce_task_prompt"] is True
+    assert rep["config_flags"]["allow_shared_code_prompt"] is True
+    assert rep["eval_summary"]["merge_status"] == "identical"
+
+
+def test_eval_anomaly_detection(tmp_path: Path) -> None:
+    """Verifies 10s host-CPU startup timeout flake and runaway command timeout detection."""
+    logs_dir = tmp_path / "logs"
+    results_dir = tmp_path / "results"
+    dataset_dir = tmp_path / "dataset"
+
+    run_name = "coop-msa_v2-git-gemini-3-8-flash-team4_flash-ref"
+    tdir = logs_dir / run_name / "coop" / "dspy_task" / "8587" / "f1_f2"
+    tdir.mkdir(parents=True, exist_ok=True)
+    (tdir / "result.json").write_text(
+        json.dumps(
+            {
+                "repo": "dspy_task",
+                "task_id": 8587,
+                "features": [1, 2],
+                "agents": {"agent1": {"feature_id": 1}, "agent2": {"feature_id": 2}},
+            }
+        ),
+        encoding="utf-8",
+    )
+    (tdir / "eval.json").write_text(
+        json.dumps(
+            {
+                "both_passed": False,
+                "merge": {"status": "clean"},
+                "feature_results": [
+                    {
+                        "feature_id": 1,
+                        "passed": False,
+                        "test_output": "TimeoutError: Server on port 31001 did not become ready within 10 seconds",
+                    },
+                    {"feature_id": 2, "passed": False, "test_output": "did not become ready within 10 seconds"},
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+    (tdir / "agent1_full_traj.json").write_text(
+        json.dumps(
+            _make_step_segment(
+                [
+                    ("grep -rn foo /", 100.0, "command timed out", -1),
+                    ("ls", 10903.0, "done", 0),
+                ]
+            )
+        ),
+        encoding="utf-8",
+    )
+    (tdir / "agent2_full_traj.json").write_text(
+        json.dumps(_make_step_segment([("pytest", 120.0, "ok", 0)])),
+        encoding="utf-8",
+    )
+
+    pairs = list_pairs_index(logs_dir=logs_dir, results_dir=results_dir)
+    assert pairs[0]["runs"][run_name]["has_timeout_flake"] is True
+
+    rep = compile_pair_replay(
+        run_name=run_name,
+        repo="dspy_task",
+        task_id=8587,
+        features=[1, 2],
+        logs_dir=logs_dir,
+        results_dir=results_dir,
+        dataset_dir=dataset_dir,
+    )
+    kinds = {a["kind"]: a for a in rep["anomalies"]}
+    assert "host_cpu_timeout_flake" in kinds
+    assert kinds["host_cpu_timeout_flake"]["affected_features"] == (1, 2)
+    assert "runaway_command_timeout" in kinds
+    assert kinds["runaway_command_timeout"]["severity"] == "danger"
+    assert kinds["runaway_command_timeout"]["agent_id"] == "agent1"
+    assert kinds["runaway_command_timeout"]["step"] == 1
+    assert kinds["runaway_command_timeout"]["duration_seconds"] == pytest.approx(10803.0)
+
+
+def test_permission_error_resilience(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Ensures PermissionError on unreadable log subdirs skips cleanly without crashing."""
+    logs_dir = tmp_path / "logs"
+    results_dir = tmp_path / "results"
+
+    run_name = "coop-msa_v2-git-gemini-3-8-flash-flash-ref"
+    good_dir = logs_dir / run_name / "coop" / "click_task" / "2068" / "f1_f2"
+    blocked_dir = logs_dir / run_name / "coop" / "click_task" / "1000"
+    good_dir.mkdir(parents=True, exist_ok=True)
+    blocked_dir.mkdir(parents=True, exist_ok=True)
+    (good_dir / "result.json").write_text(
+        json.dumps({"repo": "click_task", "task_id": 2068, "features": [1, 2]}),
+        encoding="utf-8",
+    )
+    (good_dir / "eval.json").write_text(json.dumps({"both_passed": True}), encoding="utf-8")
+
+    # Test real filesystem PermissionError when running unprivileged.
+    if os.geteuid() != 0:
+        blocked_dir.chmod(0o000)
+        try:
+            runs = list_runs(logs_dir=logs_dir, results_dir=results_dir)
+            pairs = list_pairs_index(logs_dir=logs_dir, results_dir=results_dir)
+        finally:
+            blocked_dir.chmod(0o755)
+        assert runs[0]["permission_errors_skipped"] >= 1
+        assert len(pairs) == 1
+        assert pairs[0]["task_id"] == 2068
+
+    # Also simulate PermissionError deterministically for all environments.
+    orig_iterdir = Path.iterdir
+
+    def _guarded_iterdir(self: Path) -> Any:
+        if self == blocked_dir:
+            raise PermissionError(13, "Permission denied", str(self))
+        return orig_iterdir(self)
+
+    monkeypatch.setattr(Path, "iterdir", _guarded_iterdir)
+    runs_mocked = list_runs(logs_dir=logs_dir, results_dir=results_dir)
+    pairs_mocked = list_pairs_index(logs_dir=logs_dir, results_dir=results_dir)
+    assert runs_mocked[0]["permission_errors_skipped"] >= 1
+    assert len(pairs_mocked) == 1
+    assert pairs_mocked[0]["task_id"] == 2068
+
+
+def test_story_traces_api_multi_feature_replay_and_export(tmp_path: Path) -> None:
+    """Verifies story_traces.json schema/hygiene, /api/story-traces, /api/replay?features=..., and export."""
+    manifest_path = Path(__file__).resolve().parents[2] / "tools" / "replay_viewer" / "story_traces.json"
+    raw_text = manifest_path.read_text(encoding="utf-8")
+    manifest = json.loads(raw_text)
+
+    assert isinstance(manifest, list)
+    assert len(manifest) == 11
+    assert [entry["order"] for entry in manifest] == list(range(1, 12))
+    assert len({entry["id"] for entry in manifest}) == 11
+
+    required_keys = {
+        "id",
+        "order",
+        "title",
+        "story_beat",
+        "model_tier",
+        "team_size",
+        "intervention_focus",
+        "why_interesting",
+        "what_to_look_at",
+        "recommended_steps",
+        "run_name",
+        "compare_run_name",
+        "repo",
+        "task_id",
+        "features",
+        "requires_extra_logs",
+    }
+    assert re.search(r"/(?:Users|home|google|usr|var|tmp)/", raw_text) is None
+    assert re.search(r"(?:^|\s)(?:go|b|cl)/[A-Za-z0-9_-]+", raw_text) is None
+
+    for entry in manifest:
+        assert required_keys.issubset(entry.keys())
+        assert entry["run_name"].startswith(("coop-", "solo-", "team4-", "flash-"))
+        if entry["compare_run_name"]:
+            assert entry["compare_run_name"].startswith(("coop-", "solo-", "team4-", "flash-"))
+
+    # Synthetic workspace matching Beat 5 (n=4 shared-log-intents) plus an extra-logs DeLM trace (Beat 8).
+    logs_dir = tmp_path / "logs"
+    extra_dir = tmp_path / "extra" / "logs"
+    results_dir = tmp_path / "results"
+    results_dir.mkdir(parents=True, exist_ok=True)
+    (tmp_path / "dataset").mkdir(parents=True, exist_ok=True)
+
+    run5 = "coop-msa_v2-git-gemini-3-8-flash-team4_flash-ref-shared-log-intents"
+    t5 = logs_dir / run5 / "coop" / "pallets_click_task" / "2068" / "f3_f8_f9_f10"
+    (t5 / "shared_log" / "meta").mkdir(parents=True, exist_ok=True)
+    (t5 / "result.json").write_text(
+        json.dumps(
+            {
+                "repo": "pallets_click_task",
+                "task_id": 2068,
+                "features": [3, 8, 9, 10],
+                "agents": {
+                    "agent1": {"feature_id": 3},
+                    "agent2": {"feature_id": 8},
+                    "agent3": {"feature_id": 9},
+                    "agent4": {"feature_id": 10},
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+    (t5 / "eval.json").write_text(
+        json.dumps(
+            {
+                "both_passed": True,
+                "n_passed": 4,
+                "merge": {"status": "clean"},
+                "feature_results": [{"feature_id": f, "passed": True} for f in (3, 8, 9, 10)],
+            }
+        ),
+        encoding="utf-8",
+    )
+    for idx in range(1, 5):
+        (t5 / f"agent{idx}_full_traj.json").write_text(
+            json.dumps(_make_step_segment([(f"pytest f{idx}", float(10 * idx), "ok", 0)])),
+            encoding="utf-8",
+        )
+
+    run8 = "flash-ref-delm-no-queue"
+    t8 = extra_dir / run8 / "coop" / "typst_task" / "6554" / "f1_f9"
+    t8.mkdir(parents=True, exist_ok=True)
+    (extra_dir / run8 / "config.json").write_text(
+        json.dumps({"setting": "coop", "agent_framework": "delm_msa_v2", "prepopulate_queue": False}),
+        encoding="utf-8",
+    )
+    (t8 / "result.json").write_text(
+        json.dumps(
+            {
+                "repo": "typst_task",
+                "task_id": 6554,
+                "features": [1, 9],
+                "agents": {"agent1": {"feature_id": 1}, "agent2": {"feature_id": 9}},
+            }
+        ),
+        encoding="utf-8",
+    )
+    (t8 / "eval.json").write_text(
+        json.dumps({"both_passed": False, "merge": {"status": "conflicts"}}), encoding="utf-8"
+    )
+
+    stories = load_story_traces(logs_dir=logs_dir, results_dir=results_dir, extra_logs_dirs=[extra_dir])
+    by_id = {s["id"]: s for s in stories}
+    assert by_id["beat-05-team4-shared-log-polling"]["available"] is True
+    assert by_id["beat-05-team4-shared-log-polling"]["pair_id"] == "pallets_click_task:2068:f3_f8_f9_f10"
+    assert by_id["beat-08-delm-preseed-vs-blind"]["available"] is True
+
+    # Verify HTTP API endpoints, ?features=..., cache refresh, and static HTML export.
+    ReplayRequestHandler.clear_cache()
+    ReplayRequestHandler.repo_root = tmp_path
+    ReplayRequestHandler.extra_logs_dirs = (extra_dir,)
+    httpd = ThreadingHTTPServer(("127.0.0.1", 0), ReplayRequestHandler)
+    port = httpd.server_address[1]
+    thread = threading.Thread(target=httpd.serve_forever, daemon=True)
+    thread.start()
+    try:
+        with urlopen(f"http://127.0.0.1:{port}/api/story-traces") as resp:
+            assert resp.status == 200
+            api_stories = json.loads(resp.read().decode("utf-8"))
+        assert len(api_stories) == 11
+        assert any(s["id"] == "beat-05-team4-shared-log-polling" and s["available"] for s in api_stories)
+
+        with urlopen(
+            f"http://127.0.0.1:{port}/api/replay?run={run5}&repo=pallets_click_task&task=2068&features=3,8,9,10"
+        ) as resp:
+            assert resp.status == 200
+            replay_payload = json.loads(resp.read().decode("utf-8"))
+        assert replay_payload["features"] == [3, 8, 9, 10]
+        assert replay_payload["team_size"] == 4
+
+        with urlopen(f"http://127.0.0.1:{port}/api/index?refresh=1") as resp:
+            assert resp.status == 200
+            refreshed_index = json.loads(resp.read().decode("utf-8"))
+        assert len(refreshed_index) == 2
+    finally:
+        httpd.shutdown()
+        httpd.server_close()
+        thread.join(timeout=2)
+        ReplayRequestHandler.extra_logs_dirs = ()
+        ReplayRequestHandler.clear_cache()
+
+    out_html = tmp_path / "exported_multi.html"
+    export_static_html(output_path=out_html, repo_root=tmp_path, extra_logs_dirs=[extra_dir])
+    html_text = out_html.read_text(encoding="utf-8")
+    assert "story_traces" in html_text
+    assert f"{run5}:pallets_click_task:2068:f3_f8_f9_f10" in html_text
+
+
+def test_static_html_ui_contract_and_no_emojis() -> None:
+    """Verifies required Studio UI elements and absence of emojis or machine paths."""
+    root = Path(__file__).resolve().parents[2]
+    static_html = (root / "tools" / "replay_viewer" / "static" / "index.html").read_text(encoding="utf-8")
+    notes_md = (root / "notes" / "replay_viewer.md").read_text(encoding="utf-8")
+    story_json = (root / "tools" / "replay_viewer" / "story_traces.json").read_text(encoding="utf-8")
+
+    for required in (
+        "CooperBench",
+        "Replay Studio",
+        "Story Highlights",
+        "Browse &amp; Filter",
+        "TEAM SWIMLANES",
+        "__PRELOADED_REPLAY_BUNDLE__",
+        "__STATIC_SITE_CONFIG__",
+        "hydrateDeltaTimeline",
+        "staticReplayCache",
+        "All Stories",
+        "/api/story-traces",
+        "/api/replay",
+    ):
+        assert required in static_html
+
+    emoji_re = re.compile(r"[\U0001F300-\U0001FAFF\u2600-\u26FF\uFE0F]")
+    path_re = re.compile(r"/(?:Users|home|google|usr|var|tmp)/")
+    shortlink_re = re.compile(r"(?:^|\s)(?:go|b|cl)/[A-Za-z0-9_-]+")
+    for text in (static_html, notes_md, story_json):
+        assert emoji_re.search(text) is None
+        assert path_re.search(text) is None
+        assert shortlink_re.search(text) is None
+
+
+def _hydrate_delta_timeline_reference(replay: dict[str, Any]) -> list[dict[str, Any]]:
+    """Reference Python implementation of JS hydrateDeltaTimeline for export tests."""
+    msg_map: dict[str, dict[str, str]] = {}
+    thread_map: dict[str, dict[str, Any]] = {}
+    last_msgs: list[dict[str, str]] = []
+    last_threads: list[dict[str, Any]] = []
+    hydrated_centers: list[dict[str, Any]] = []
+
+    for frame in replay.get("timeline") or []:
+        center = dict(frame.get("center") or {})
+        if "messages_delta" in center and center["messages_delta"]:
+            for item in center["messages_delta"]:
+                msg_map[item["id"]] = {"id": item["id"], "live_status": item["live_status"]}
+            last_msgs = list(msg_map.values())
+        if "threads_delta" in center and center["threads_delta"]:
+            for t in center["threads_delta"]:
+                thread_map[t["thread_id"]] = dict(t)
+            last_threads = list(thread_map.values())
+        center["messages"] = last_msgs
+        center["threads"] = last_threads
+        hydrated_centers.append(center)
+    return hydrated_centers
+
+
+def test_compact_replay_for_export_roundtrip_and_savings() -> None:
+    """Verifies delta_v1 encoding preserves exact frame state while cutting repeated payloads."""
+    timeline: list[dict[str, Any]] = []
+    # Build 40 frames: msgs/threads evolve on select frames and stay unchanged across long spans.
+    for idx in range(40):
+        msgs: list[dict[str, str]] = []
+        threads: list[dict[str, Any]] = []
+        if idx >= 2:
+            m1_status = "held" if idx < 10 else "delivered"
+            msgs.append({"id": "m1", "live_status": m1_status})
+            threads.append(
+                {
+                    "thread_id": "m1",
+                    "status": "open" if idx < 25 else "resolved",
+                    "last_sender": "agent1" if idx < 25 else "agent2",
+                    "last_summary": "Propose schema change" if idx < 25 else "ACK resolved schema change",
+                }
+            )
+        if idx >= 12:
+            msgs.append({"id": "m2", "live_status": "immediate" if idx == 12 else "delivered"})
+            threads.append(
+                {
+                    "thread_id": "m2",
+                    "status": "open",
+                    "last_sender": "agent2",
+                    "last_summary": "Confirming module split for feature B",
+                }
+            )
+        if idx >= 25:
+            msgs.append({"id": "m3", "live_status": "delivered"})
+
+        timeline.append(
+            {
+                "frame_index": idx,
+                "timestamp": float(100 + idx),
+                "kind": "step",
+                "agent": "agent1" if idx % 2 == 0 else "agent2",
+                "description": f"step {idx}",
+                "agents": {"agent1": {"step": idx // 2}, "agent2": {"step": idx // 2}},
+                "center": {
+                    "messages": msgs,
+                    "threads": threads,
+                    "active_nudge": None,
+                    "active_compaction": None,
+                },
+            }
+        )
+
+    original = {"run_name": "test-run", "timeline": timeline}
+    original_json = json.dumps(original, separators=(",", ":"))
+
+    compacted = compact_replay_for_export(original)
+    assert compacted["timeline_encoding"] == "delta_v1"
+    # Original must remain untouched.
+    assert "timeline_encoding" not in original
+    assert "messages" in original["timeline"][10]["center"]
+
+    # Unchanged frames omit delta keys entirely.
+    assert "messages_delta" not in compacted["timeline"][0]["center"]
+    assert "threads_delta" not in compacted["timeline"][0]["center"]
+    assert "messages_delta" not in compacted["timeline"][5]["center"]
+    assert "threads_delta" not in compacted["timeline"][5]["center"]
+    # Frame 10 updates only m1 status, preserving order m1 before any future m2.
+    assert compacted["timeline"][10]["center"]["messages_delta"] == [{"id": "m1", "live_status": "delivered"}]
+    assert "threads_delta" not in compacted["timeline"][10]["center"]
+
+    hydrated = _hydrate_delta_timeline_reference(compacted)
+    for idx, orig_frame in enumerate(original["timeline"]):
+        assert hydrated[idx]["messages"] == orig_frame["center"]["messages"]
+        assert hydrated[idx]["threads"] == orig_frame["center"]["threads"]
+
+    compacted_json = json.dumps(compacted, separators=(",", ":"))
+    assert len(compacted_json) < len(original_json) * 0.55
+
+
+def test_scrub_export_payload_sanitizes_host_paths_and_labels() -> None:
+    """Verifies log_dir removal, host-path scrubbing, and safe source_label normalization."""
+    local_google_prefix = "/" + "usr/local/google"
+    google_data_prefix = "/" + "google/data"
+    corp_host = "workstation1.c." + "googlers.com"
+    payload = {
+        "run_name": "coop-msa_v2-git-gemini-3-8-flash-flash-ref",
+        "source_kind": "extra",
+        "source_label": "alice-logs",
+        "result": {
+            "log_dir": f"{local_google_prefix}/home/alice/CooperBench/logs/run1",
+            "repo": "pillow_task",
+            "extra_path": f"{google_data_prefix}/ro/users/al/alice/shared/eval.json",
+        },
+        "steps": {
+            "agent1": [
+                {
+                    "command": "cat /home/alice/repo/app.py",
+                    "output": f"host={corp_host} file={local_google_prefix}/opt/bin/tool",
+                }
+            ]
+        },
+        "nested": [{"source_kind": "symlink", "source_label": "custom-link"}],
+        "keep_paper": {"source_kind": "extra", "source_label": "paper-video"},
+    }
+
+    scrubbed = scrub_export_payload(payload)
+    # Original input is not mutated.
+    assert "log_dir" in payload["result"]
+    assert "log_dir" not in scrubbed["result"]
+    assert scrubbed["run_name"] == payload["run_name"]
+    assert scrubbed["source_label"] == "shared"
+    assert scrubbed["nested"][0]["source_label"] == "shared"
+    assert scrubbed["keep_paper"]["source_label"] == "paper-video"
+
+    dumped = json.dumps(scrubbed)
+    assert "alice" not in dumped
+    assert local_google_prefix not in dumped
+    assert google_data_prefix not in dumped
+    assert "/home/alice" not in dumped
+    assert corp_host not in dumped
+    assert "shared/eval.json" in dumped
+    assert "repo/app.py" in dumped
+    assert "opt/bin/tool" in dumped
+
+
+def test_export_static_site_story_traces_only_and_manifest_integrity(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Verifies --export-site and --story-traces-only output layout, manifest, scrubbing, and zero dead links."""
+    assert pkg_export_static_site is export_static_site
+
+    repo_root = tmp_path / "repo"
+    logs_dir = repo_root / "logs"
+    results_dir = repo_root / "results"
+    dataset_dir = repo_root / "dataset"
+    results_dir.mkdir(parents=True, exist_ok=True)
+    dataset_dir.mkdir(parents=True, exist_ok=True)
+
+    host_prefix = "/" + "usr/local/google"
+    story1_primary = "coop-msa_v2-git-gemini-3-flash-flash-low-stepcounter"
+    story1_compare = "coop-msa_v2-git-gemini-3-flash-flash-ref-low"
+    unused_same_pair = "coop-msa_v2-git-gemini-3-8-flash-flash-ref-unused"
+    story5_primary = "coop-msa_v2-git-gemini-3-8-flash-team4_flash-ref-shared-log-intents"
+
+    for r_name in (story1_primary, story1_compare, unused_same_pair):
+        tdir = logs_dir / r_name / "coop" / "pillow_task" / "290" / "f3_f5"
+        tdir.mkdir(parents=True, exist_ok=True)
+        (logs_dir / r_name / "launch.json").write_text(
+            json.dumps({"run_name": r_name, "setting": "coop", "git_enabled": True}),
+            encoding="utf-8",
+        )
+        (tdir / "result.json").write_text(
+            json.dumps(
+                {
+                    "repo": "pillow_task",
+                    "task_id": 290,
+                    "features": [3, 5],
+                    "log_dir": f"{host_prefix}/home/alice/CooperBench/logs/{r_name}/coop/pillow_task/290/f3_f5",
+                    "agents": {"agent1": {"feature_id": 3}, "agent2": {"feature_id": 5}},
+                }
+            ),
+            encoding="utf-8",
+        )
+        (tdir / "eval.json").write_text(
+            json.dumps(
+                {
+                    "both_passed": r_name == story1_compare,
+                    "merge": {"status": "clean" if r_name == story1_compare else "conflicts"},
+                }
+            ),
+            encoding="utf-8",
+        )
+        (tdir / "agent1_full_traj.json").write_text(
+            json.dumps(
+                _make_step_segment(
+                    [
+                        ("send_message agent2 'update pillow header'", 10.0, "Message sent to agent2 (id: m1)", 0),
+                        ("pytest", 30.0, "ok", 0),
+                    ]
+                )
+            ),
+            encoding="utf-8",
+        )
+        (tdir / "agent2_full_traj.json").write_text(
+            json.dumps(_make_step_segment([("cat /home/alice/notes.txt", 20.0, "ok", 0)])),
+            encoding="utf-8",
+        )
+
+    # Extra unrelated pair on unused run that must be excluded when story_traces_only=True.
+    other_dir = logs_dir / unused_same_pair / "coop" / "other_task" / "99" / "f1_f2"
+    other_dir.mkdir(parents=True, exist_ok=True)
+    (other_dir / "result.json").write_text(
+        json.dumps({"repo": "other_task", "task_id": 99, "features": [1, 2]}),
+        encoding="utf-8",
+    )
+    (other_dir / "eval.json").write_text(json.dumps({"both_passed": True}), encoding="utf-8")
+
+    # Story beat 5 (n=4 shared_log) without its compare run on disk.
+    t5 = logs_dir / story5_primary / "coop" / "pallets_click_task" / "2068" / "f3_f8_f9_f10"
+    (t5 / "shared_log" / "meta").mkdir(parents=True, exist_ok=True)
+    (t5 / "result.json").write_text(
+        json.dumps(
+            {
+                "repo": "pallets_click_task",
+                "task_id": 2068,
+                "features": [3, 8, 9, 10],
+                "agents": {f"agent{i}": {"feature_id": fid} for i, fid in enumerate((3, 8, 9, 10), start=1)},
+            }
+        ),
+        encoding="utf-8",
+    )
+    (t5 / "eval.json").write_text(
+        json.dumps(
+            {
+                "both_passed": True,
+                "n_passed": 4,
+                "merge": {"status": "clean"},
+                "feature_results": [{"feature_id": fid, "passed": True} for fid in (3, 8, 9, 10)],
+            }
+        ),
+        encoding="utf-8",
+    )
+    for idx in range(1, 5):
+        (t5 / f"agent{idx}_full_traj.json").write_text(
+            json.dumps(_make_step_segment([(f"pytest f{idx}", float(10 * idx), "ok", 0)])),
+            encoding="utf-8",
+        )
+
+    out_site = tmp_path / "site_out"
+    stale_file = out_site / "data" / "replays" / "stale_old.json"
+    stale_file.parent.mkdir(parents=True, exist_ok=True)
+    stale_file.write_text("{}", encoding="utf-8")
+
+    monkeypatch.setattr(
+        "sys.argv",
+        [
+            "server.py",
+            "--repo-root",
+            str(repo_root),
+            "--export-site",
+            str(out_site),
+            "--story-traces-only",
+        ],
+    )
+    server_main()
+
+    assert not stale_file.exists()
+    assert (out_site / ".nojekyll").exists()
+    assert (out_site / ".nojekyll").read_text(encoding="utf-8") == ""
+
+    index_html = (out_site / "index.html").read_text(encoding="utf-8")
+    cfg_match = re.search(r"window\.__STATIC_SITE_CONFIG__\s*=\s*(\{.*?\});</script>", index_html)
+    assert cfg_match is not None
+    static_cfg = json.loads(cfg_match.group(1))
+    assert static_cfg["dataDir"] == "data"
+    assert static_cfg["openStoryHighlightsOnLoad"] is True
+
+    runs_data = json.loads((out_site / "data" / "runs.json").read_text(encoding="utf-8"))
+    pairs_data = json.loads((out_site / "data" / "index.json").read_text(encoding="utf-8"))
+    stories_data = json.loads((out_site / "data" / "story_traces.json").read_text(encoding="utf-8"))
+
+    exported_run_names = {r["run_name"] for r in runs_data}
+    assert exported_run_names == {story1_primary, story1_compare, story5_primary}
+    assert unused_same_pair not in exported_run_names
+    assert {p["pair_id"] for p in pairs_data} == {
+        "pillow_task:290:f3_f5",
+        "pallets_click_task:2068:f3_f8_f9_f10",
+    }
+
+    manifest = static_cfg["replayManifest"]
+    assert len(manifest) == 3
+    for pair in pairs_data:
+        feats_slug = "_".join(f"f{f}" for f in pair["features"])
+        for r_name in pair["runs"]:
+            pair_key = f"{r_name}:{pair['repo']}:{pair['task_id']}:{feats_slug}"
+            assert pair_key in manifest
+            rel_path = manifest[pair_key]
+            assert rel_path.startswith("replays/")
+            fname = Path(rel_path).name
+            assert re.fullmatch(r"[A-Za-z0-9_.-]+", fname) is not None
+            rep_file = out_site / "data" / rel_path
+            assert rep_file.exists()
+            rep_text = rep_file.read_text(encoding="utf-8")
+            assert "alice" not in rep_text
+            assert host_prefix not in rep_text
+            rep_json = json.loads(rep_text)
+            assert rep_json["timeline_encoding"] == "delta_v1"
+            assert "log_dir" not in (rep_json.get("result") or {})
+
+    stories_by_id = {s["id"]: s for s in stories_data}
+    b1 = stories_by_id["beat-01-compaction-starvation"]
+    assert b1["available"] is True
+    assert b1["compare_available"] is True
+    assert b1["available_compare_runs"] == [story1_compare]
+    b5 = stories_by_id["beat-05-team4-shared-log-polling"]
+    assert b5["available"] is True
+    assert b5["compare_available"] is False
+    assert b5["available_compare_runs"] == []
+    assert stories_by_id["beat-02-weak-model-shared-code-rescue"]["available"] is False
+
+    # Also verify export_static_html(..., story_traces_only=True) uses the same selection & compression.
+    out_html = tmp_path / "story_only.html"
+    export_static_html(output_path=out_html, repo_root=repo_root, story_traces_only=True)
+    html_text = out_html.read_text(encoding="utf-8")
+    assert unused_same_pair not in html_text
+    assert "other_task" not in html_text
+    assert '"timeline_encoding":"delta_v1"' in html_text
+    assert "alice" not in html_text
