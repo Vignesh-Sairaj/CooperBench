@@ -2639,11 +2639,11 @@
       pane.querySelector(".js-step-num").textContent = state.step;
       const phaseEl = pane.querySelector(".js-phase-pill");
       phaseEl.textContent = (state.action_phase || "none").replace(/_/g, " ");
-      phaseEl.className = `phase-pill phase-${state.action_phase || "none"}`;
+      phaseEl.className = `phase-pill phase-${state.action_phase || "none"} js-phase-pill`;
 
       const rcEl = pane.querySelector(".js-rc-badge");
       rcEl.textContent = state.returncode !== null ? `rc=${state.returncode}` : "rc=0";
-      rcEl.className = `tag ${state.returncode !== null && state.returncode !== 0 ? "danger" : "success"}`;
+      rcEl.className = `tag ${state.returncode !== null && state.returncode !== 0 ? "danger" : "success"} js-rc-badge`;
       pane.querySelector(".js-token-meter").textContent = `${state.tokens} tok`;
 
       const compEl = pane.querySelector(".js-comp-badge");

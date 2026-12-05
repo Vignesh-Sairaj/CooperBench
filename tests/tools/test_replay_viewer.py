@@ -7,12 +7,16 @@ tracking, real run compilation, and HTTP API endpoints.
 
 from __future__ import annotations
 
+import asyncio
+import functools
 import json
 import os
 import re
+import shutil
 import socket
+import subprocess
 import threading
-from http.server import ThreadingHTTPServer
+from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
 from urllib.error import HTTPError
@@ -2216,3 +2220,648 @@ def test_export_static_site_story_traces_only_and_manifest_integrity(
     assert "other_task" not in html_text
     assert '"timeline_encoding":"delta_v1"' in html_text
     assert "alice" not in html_text
+
+
+def test_static_html_preserves_js_selector_hooks_on_class_updates() -> None:
+    """Ensures className assignments never strip .js-* querySelector hooks used across frame renders."""
+    root = Path(__file__).resolve().parents[2]
+    static_html = (root / "tools" / "replay_viewer" / "static" / "index.html").read_text(encoding="utf-8")
+    script_start = static_html.find("<script>")
+    assert script_start != -1
+    script_body = static_html[script_start:]
+
+    binding_re = re.compile(
+        r"""(?:const|let|var)\s+(?P<var>[A-Za-z_$][\w$]*)\s*=\s*[^;\n]*?\.querySelector\(\s*["']\.(?P<hook>js-[A-Za-z0-9_-]+)["']\s*\)"""
+    )
+    bindings: dict[str, set[str]] = {}
+    for match in binding_re.finditer(script_body):
+        bindings.setdefault(match.group("var"), set()).add(match.group("hook"))
+
+    assert "js-phase-pill" in bindings.get("phaseEl", set())
+    assert "js-rc-badge" in bindings.get("rcEl", set())
+
+    checked_assignments = 0
+    for var_name, hooks in bindings.items():
+        assign_re = re.compile(rf"\b{re.escape(var_name)}\.className\s*=\s*(?P<expr>[^;\n]+)")
+        for assign_match in assign_re.finditer(script_body):
+            checked_assignments += 1
+            expr = assign_match.group("expr")
+            for hook in hooks:
+                assert hook in expr, f"{var_name}.className assignment stripped hook {hook!r}: {expr}"
+
+    assert checked_assignments >= 2
+
+
+def _build_multi_mode_site_fixture(tmp_path: Path) -> Path:
+    """Creates a synthetic repo fixture spanning chat (n=2), shared_log (n=4), delm (n=2), and storm (n=2)."""
+    repo_root = tmp_path / "repo"
+    logs_dir = repo_root / "logs"
+    results_dir = repo_root / "results"
+    dataset_dir = repo_root / "dataset"
+    results_dir.mkdir(parents=True, exist_ok=True)
+    dataset_dir.mkdir(parents=True, exist_ok=True)
+
+    # 1. n=2 chat replay with threaded messages for delta_v1 verification.
+    chat_run = "coop-msa_v2-git-gemini-3-8-flash-flash-ref-intents"
+    chat_dir = logs_dir / chat_run / "coop" / "click_task" / "101" / "f1_f2"
+    chat_dir.mkdir(parents=True, exist_ok=True)
+    (logs_dir / chat_run / "launch.json").write_text(
+        json.dumps(
+            {
+                "run_name": chat_run,
+                "setting": "coop",
+                "git_enabled": True,
+                "agent_config": "message_threading: true\nmessage_intents: true\n",
+            }
+        ),
+        encoding="utf-8",
+    )
+    (chat_dir / "result.json").write_text(
+        json.dumps(
+            {
+                "repo": "click_task",
+                "task_id": 101,
+                "features": [1, 2],
+                "messages_sent": 2,
+                "total_steps": 6,
+                "agents": {"agent1": {"feature_id": 1}, "agent2": {"feature_id": 2}},
+            }
+        ),
+        encoding="utf-8",
+    )
+    (chat_dir / "eval.json").write_text(
+        json.dumps(
+            {
+                "both_passed": True,
+                "merge": {"status": "clean"},
+                "feature_results": [
+                    {"feature_id": 1, "passed": True, "test_output": "chat f1 passed"},
+                    {"feature_id": 2, "passed": True, "test_output": "chat f2 passed"},
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+    (chat_dir / "agent1_full_traj.json").write_text(
+        json.dumps(
+            _make_step_segment(
+                [
+                    ("ls -la src/", 100.0, "app.py", 0),
+                    (
+                        "send_message agent2 --intent Proposal 'split cli module'",
+                        110.0,
+                        "Message sent to agent2 (id: m1, intent: Proposal)",
+                        0,
+                    ),
+                    ("pytest tests/test_f1.py", 130.0, "2 passed", 0),
+                ]
+            )
+        ),
+        encoding="utf-8",
+    )
+    (chat_dir / "agent2_full_traj.json").write_text(
+        json.dumps(
+            _make_step_segment(
+                [
+                    ("cat src/app.py", 105.0, "def main(): pass", 0),
+                    (
+                        "send_message agent1 --intent ACK --reply-to m1 --resolve 'agreed on split'",
+                        120.0,
+                        "Message sent to agent1 (id: m2, intent: ACK, reply_to: m1, resolved)",
+                        0,
+                    ),
+                    ("pytest tests/test_f2.py", 135.0, "3 passed", 0),
+                ]
+            )
+        ),
+        encoding="utf-8",
+    )
+
+    # 2. n=4 shared_log replay.
+    slog_run = "coop-msa_v2-git-gemini-3-8-flash-team4_flash-ref-shared-log-intents"
+    slog_dir = logs_dir / slog_run / "coop" / "typst_task" / "202" / "f1_f2_f3_f4"
+    (slog_dir / "shared_log" / "meta").mkdir(parents=True, exist_ok=True)
+    (slog_dir / "shared_log" / "public").mkdir(parents=True, exist_ok=True)
+    (logs_dir / slog_run / "launch.json").write_text(
+        json.dumps(
+            {
+                "run_name": slog_run,
+                "setting": "coop",
+                "git_enabled": True,
+                "agent_config": "shared_log: true\nshared_log_taxonomy: intents\n",
+            }
+        ),
+        encoding="utf-8",
+    )
+    (slog_dir / "result.json").write_text(
+        json.dumps(
+            {
+                "repo": "typst_task",
+                "task_id": 202,
+                "features": [1, 2, 3, 4],
+                "agents": {f"agent{i}": {"feature_id": i} for i in range(1, 5)},
+            }
+        ),
+        encoding="utf-8",
+    )
+    (slog_dir / "eval.json").write_text(
+        json.dumps(
+            {
+                "both_passed": True,
+                "n_passed": 4,
+                "merge": {"status": "clean"},
+                "feature_results": [{"feature_id": i, "passed": True, "test_output": "ok"} for i in range(1, 5)],
+            }
+        ),
+        encoding="utf-8",
+    )
+    slog_posts = [
+        {
+            "seq": 1,
+            "seq_str": "0001",
+            "timestamp": 205.0,
+            "iso_timestamp": "2026-11-01T00:00:05Z",
+            "from": "agent1",
+            "tag": "PROPOSAL",
+            "taxonomy": "intents",
+            "message": "Agent 1 proposing shared trait signature",
+        },
+        {
+            "seq": 2,
+            "seq_str": "0002",
+            "timestamp": 215.0,
+            "iso_timestamp": "2026-11-01T00:00:15Z",
+            "from": "agent2",
+            "tag": "ACK",
+            "taxonomy": "intents",
+            "message": "Agent 2 confirmed shared trait signature",
+        },
+    ]
+    (slog_dir / "shared_log" / "meta" / "events.jsonl").write_text(
+        "\n".join(json.dumps(p) for p in slog_posts) + "\n",
+        encoding="utf-8",
+    )
+    (slog_dir / "shared_log" / "public" / "comms.log").write_text(
+        "[#0001 2026-11-01T00:00:05Z agent1 PROPOSAL] Agent 1 proposing shared trait signature\n"
+        "[#0002 2026-11-01T00:00:15Z agent2 ACK] Agent 2 confirmed shared trait signature\n",
+        encoding="utf-8",
+    )
+    slog_steps = {
+        "agent1": [
+            ("post_log --tag PROPOSAL 'Agent 1 proposing shared trait signature'", 205.0, "Posted #0001", 0),
+            ("cargo test f1", 230.0, "test f1 ... ok", 0),
+        ],
+        "agent2": [
+            ("cat /shared/comms.log", 210.0, "[#0001 ...] Agent 1 proposing", 0),
+            ("post_log --tag ACK 'Agent 2 confirmed shared trait signature'", 215.0, "Posted #0002", 0),
+        ],
+        "agent3": [
+            ("tail -n 20 /shared/comms.log", 218.0, "[#0002 ...] Agent 2 confirmed", 0),
+            ("cargo test f3", 235.0, "test f3 ... ok", 0),
+        ],
+        "agent4": [
+            ("grep PROPOSAL /shared/comms.log", 220.0, "[#0001 ...] PROPOSAL", 0),
+            ("cargo test f4", 240.0, "test f4 ... ok", 0),
+        ],
+    }
+    for aid, specs in slog_steps.items():
+        (slog_dir / f"{aid}_full_traj.json").write_text(json.dumps(_make_step_segment(specs)), encoding="utf-8")
+
+    # 3. n=2 DeLM replay.
+    delm_run = "flash-ref-delm"
+    delm_dir = logs_dir / delm_run / "coop" / "pillow_task" / "303" / "f5_f6"
+    delm_dir.mkdir(parents=True, exist_ok=True)
+    (logs_dir / delm_run / "config.json").write_text(
+        json.dumps({"setting": "coop", "agent_framework": "delm_msa_v2", "prepopulate_queue": True}),
+        encoding="utf-8",
+    )
+    (delm_dir / "result.json").write_text(
+        json.dumps(
+            {
+                "repo": "pillow_task",
+                "task_id": 303,
+                "features": [5, 6],
+                "agents": {"agent1": {"feature_id": 5}, "agent2": {"feature_id": 6}},
+            }
+        ),
+        encoding="utf-8",
+    )
+    (delm_dir / "eval.json").write_text(
+        json.dumps({"both_passed": True, "merge": {"status": "clean"}}),
+        encoding="utf-8",
+    )
+    (delm_dir / "agent1_full_traj.json").write_text(
+        json.dumps(
+            _make_step_segment(
+                [
+                    ("sh /tools/context.sh read", 300.0, "board read ok", 0),
+                    ("pytest Tests/test_image.py", 320.0, "1 passed", 0),
+                ]
+            )
+        ),
+        encoding="utf-8",
+    )
+    (delm_dir / "agent2_full_traj.json").write_text(
+        json.dumps(
+            _make_step_segment(
+                [
+                    ("sh /tools/context.sh note FACT 'Updating quantize helper'", 305.0, "note posted", 0),
+                    ("pytest Tests/test_quantize.py", 325.0, "1 passed", 0),
+                ]
+            )
+        ),
+        encoding="utf-8",
+    )
+    (delm_dir / "delm_board_events.json").write_text(
+        json.dumps(
+            {
+                "prepopulate_queue": True,
+                "preseed_max_sequence": 1,
+                "events": [
+                    {
+                        "sequence": 1,
+                        "time_ns": 300_000_000_000,
+                        "actor": "system",
+                        "kind": "item",
+                        "payload": {"id": "item_5", "subject": "Feature 5 task"},
+                    },
+                    {
+                        "sequence": 2,
+                        "time_ns": 306_000_000_000,
+                        "actor": "agent2",
+                        "kind": "note",
+                        "payload": {"category": "FACT", "text": "Updating quantize helper"},
+                    },
+                    {
+                        "sequence": 3,
+                        "time_ns": 315_000_000_000,
+                        "actor": "agent1",
+                        "kind": "wait",
+                        "payload": {"requested": 10.0, "waited": 10.0, "woke_by": "timeout"},
+                    },
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    # 4. n=2 STORM replay.
+    storm_run = "coop-msa_v2-gemini-3-8-flash-flash-ref-storm"
+    storm_dir = logs_dir / storm_run / "coop" / "dirty_equals_task" / "404" / "f7_f8"
+    storm_dir.mkdir(parents=True, exist_ok=True)
+    (logs_dir / storm_run / "launch.json").write_text(
+        json.dumps(
+            {
+                "run_name": storm_run,
+                "setting": "coop",
+                "agent_config": "storm_state_mgmt: true\nstorm_occ: true\n",
+            }
+        ),
+        encoding="utf-8",
+    )
+    (storm_dir / "result.json").write_text(
+        json.dumps(
+            {
+                "repo": "dirty_equals_task",
+                "task_id": 404,
+                "features": [7, 8],
+                "agents": {"agent1": {"feature_id": 7}, "agent2": {"feature_id": 8}},
+            }
+        ),
+        encoding="utf-8",
+    )
+    (storm_dir / "eval.json").write_text(
+        json.dumps({"both_passed": False, "merge": {"status": "clean"}}),
+        encoding="utf-8",
+    )
+    (storm_dir / "agent1_full_traj.json").write_text(
+        json.dumps(
+            _make_step_segment(
+                [
+                    ("cat dirty_equals/__init__.py", 400.0, "__all__ = []", 0),
+                    ("send_message agent2 'exporting IsEmail'", 415.0, "Message sent to agent2 (id: m1)", 0),
+                ]
+            )
+        ),
+        encoding="utf-8",
+    )
+    (storm_dir / "agent2_full_traj.json").write_text(
+        json.dumps(
+            _make_step_segment(
+                [
+                    ("cat tests/test_docs.py", 405.0, "docs tests", 0),
+                    ("pytest tests/test_docs.py", 420.0, "failed", 1),
+                ]
+            )
+        ),
+        encoding="utf-8",
+    )
+    (storm_dir / "storm_events.json").write_text(
+        json.dumps(
+            {
+                "occ": True,
+                "rollback": True,
+                "settings": {"occ": True, "rollback": True},
+                "files_versioned": 2,
+                "events": [
+                    {"t": 408.0, "kind": "write", "agent": "agent2", "step": 1, "writes": ["tests/test_docs.py"]},
+                    {
+                        "t": 412.0,
+                        "kind": "reject",
+                        "agent": "agent1",
+                        "step": 2,
+                        "writes": ["dirty_equals/__init__.py"],
+                        "rolled_back": ["dirty_equals/__init__.py"],
+                        "stale_deps": [["tests/test_docs.py", 1, 2, "agent2"]],
+                    },
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    return repo_root
+
+
+def test_static_site_browser_scrubbing_updates_panes_across_modes(tmp_path: Path) -> None:
+    """End-to-end headless Chrome CDP test verifying scrubbing updates panes across all modes."""
+    chrome_bin = shutil.which("google-chrome") or shutil.which("chromium") or shutil.which("chromium-browser")
+    if not chrome_bin:
+        pytest.skip("Headless Chrome/Chromium binary not available")
+    try:
+        import websockets
+    except ImportError:
+        pytest.skip("websockets package not available")
+
+    repo_root = _build_multi_mode_site_fixture(tmp_path)
+    site_dir = tmp_path / "site"
+    export_static_site(output_dir=site_dir, repo_root=repo_root, story_traces_only=False)
+
+    class _SilentHandler(SimpleHTTPRequestHandler):
+        def log_message(self, format: str, *args: Any) -> None:
+            return
+
+    handler = functools.partial(_SilentHandler, directory=str(site_dir))
+    httpd = ThreadingHTTPServer(("127.0.0.1", 0), handler)
+    http_port = httpd.server_address[1]
+    http_thread = threading.Thread(target=httpd.serve_forever, daemon=True)
+    http_thread.start()
+
+    cdp_port = _find_free_port()
+    chrome_profile = tmp_path / "chrome_profile"
+    chrome_profile.mkdir(parents=True, exist_ok=True)
+    chrome_proc = subprocess.Popen(
+        [
+            chrome_bin,
+            "--headless=new",
+            "--no-sandbox",
+            "--disable-gpu",
+            f"--remote-debugging-port={cdp_port}",
+            f"--user-data-dir={chrome_profile}",
+            "--window-size=1440,900",
+            "about:blank",
+        ],
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    )
+
+    async def _run_cdp_checks() -> None:
+        ws_url: str | None = None
+        for _ in range(50):
+            try:
+                with urlopen(f"http://127.0.0.1:{cdp_port}/json/list", timeout=1) as resp:
+                    targets = json.loads(resp.read().decode("utf-8"))
+                if targets:
+                    ws_url = targets[0]["webSocketDebuggerUrl"]
+                    break
+            except Exception:
+                await asyncio.sleep(0.15)
+        assert ws_url is not None, "Timed out waiting for Chrome CDP target"
+
+        console_errors: list[dict[str, Any]] = []
+        page_exceptions: list[dict[str, Any]] = []
+
+        async with websockets.connect(ws_url, max_size=10_000_000) as ws:
+            msg_seq = 0
+
+            async def cdp_call(method: str, params: dict[str, Any] | None = None) -> dict[str, Any]:
+                nonlocal msg_seq
+                msg_seq += 1
+                cid = msg_seq
+                await ws.send(json.dumps({"id": cid, "method": method, "params": params or {}}))
+                while True:
+                    raw = await asyncio.wait_for(ws.recv(), timeout=15)
+                    ev = json.loads(raw)
+                    if ev.get("id") == cid:
+                        if "error" in ev:
+                            raise AssertionError(f"CDP error for {method}: {ev['error']}")
+                        return ev.get("result", {})
+                    ev_method = ev.get("method")
+                    if ev_method == "Runtime.exceptionThrown":
+                        page_exceptions.append(ev["params"])
+                    elif ev_method == "Runtime.consoleAPICalled" and ev["params"].get("type") == "error":
+                        console_errors.append(ev["params"])
+
+            async def eval_js(expr: str) -> Any:
+                res = await cdp_call(
+                    "Runtime.evaluate",
+                    {"expression": expr, "returnByValue": True, "awaitPromise": True},
+                )
+                if "exceptionDetails" in res:
+                    raise AssertionError(f"JS evaluation error: {res['exceptionDetails']}")
+                return res.get("result", {}).get("value")
+
+            await cdp_call("Page.enable")
+            await cdp_call("Runtime.enable")
+            await cdp_call("Page.navigate", {"url": f"http://127.0.0.1:{http_port}/"})
+
+            for _ in range(50):
+                ready = await eval_js(
+                    "Boolean(typeof allPairs !== 'undefined' && allPairs.length === 4 && replayData && replayData.timeline)"
+                )
+                if ready:
+                    break
+                await asyncio.sleep(0.1)
+            assert ready, "Static site did not finish loading all 4 synthetic pairs"
+
+            mode_cases = [
+                ("click_task", "chat", "split cli module"),
+                ("typst_task", "shared_log", "PROPOSAL"),
+                ("pillow_task", "delm", "Updating quantize helper"),
+                ("dirty_equals_task", "storm", "OCC ROLLBACK"),
+            ]
+
+            for repo_name, expected_mode, expected_center_substr in mode_cases:
+                selected = await eval_js(
+                    f"""(() => {{
+                        const idx = allPairs.findIndex(p => p.repo === {json.dumps(repo_name)});
+                        if (idx === -1) return false;
+                        pairSelect.selectedIndex = idx;
+                        pairSelect.dispatchEvent(new Event("change"));
+                        return true;
+                    }})()"""
+                )
+                assert selected is True
+
+                loaded = False
+                for _ in range(40):
+                    loaded = await eval_js(
+                        f"Boolean(replayData && replayData.repo === {json.dumps(repo_name)} && replayData.channel_mode === {json.dumps(expected_mode)})"
+                    )
+                    if loaded:
+                        break
+                    await asyncio.sleep(0.1)
+                assert loaded, f"Replay for {repo_name} ({expected_mode}) failed to load"
+
+                frame0_state = await eval_js(
+                    """(() => {
+                        const panes = {};
+                        document.querySelectorAll("#mainPanesContainer .pane[data-agent-id]").forEach(p => {
+                            panes[p.dataset.agentId] = {
+                                step: p.querySelector(".js-step-num")?.textContent,
+                                cmd: p.querySelector(".js-cmd-box")?.textContent,
+                                out: p.querySelector(".js-out-box")?.textContent,
+                                hasPhaseHook: Boolean(p.querySelector(".js-phase-pill")),
+                                hasRcHook: Boolean(p.querySelector(".js-rc-badge")),
+                            };
+                        });
+                        return {
+                            counter: document.getElementById("frameCounter").textContent,
+                            fill: document.getElementById("scrubberFill").style.width,
+                            panes,
+                        };
+                    })()"""
+                )
+                assert frame0_state["counter"].startswith("Frame 1 / ")
+                assert all(info["hasPhaseHook"] and info["hasRcHook"] for info in frame0_state["panes"].values()), (
+                    f"Missing js hook on Frame 0 for {expected_mode}"
+                )
+
+                # 1. Advance via #btnNext twice, then click #scrubberTrack at 85%.
+                await eval_js(
+                    """(() => {
+                        document.getElementById("btnNext").click();
+                        document.getElementById("btnNext").click();
+                    })()"""
+                )
+                next_counter = await eval_js("document.getElementById('frameCounter').textContent")
+                assert next_counter.startswith("Frame 3 / "), f"Expected Frame 3, got {next_counter}"
+
+                await eval_js(
+                    """(() => {
+                        const rect = scrubberTrack.getBoundingClientRect();
+                        scrubberTrack.dispatchEvent(new MouseEvent("mousedown", {
+                            clientX: rect.left + rect.width * 0.85,
+                            bubbles: true,
+                        }));
+                        window.dispatchEvent(new MouseEvent("mouseup", {bubbles: true}));
+                    })()"""
+                )
+
+                # 2. Scrub back to Frame 0, then forward to 95%.
+                back0_counter = await eval_js(
+                    """(() => {
+                        const rect = scrubberTrack.getBoundingClientRect();
+                        scrubberTrack.dispatchEvent(new MouseEvent("mousedown", {
+                            clientX: rect.left,
+                            bubbles: true,
+                        }));
+                        window.dispatchEvent(new MouseEvent("mouseup", {bubbles: true}));
+                        return document.getElementById("frameCounter").textContent;
+                    })()"""
+                )
+                assert back0_counter.startswith("Frame 1 / ")
+
+                late_state = await eval_js(
+                    """(() => {
+                        const rect = scrubberTrack.getBoundingClientRect();
+                        scrubberTrack.dispatchEvent(new MouseEvent("mousedown", {
+                            clientX: rect.left + rect.width * 0.95,
+                            bubbles: true,
+                        }));
+                        window.dispatchEvent(new MouseEvent("mouseup", {bubbles: true}));
+                        const panes = {};
+                        document.querySelectorAll("#mainPanesContainer .pane[data-agent-id]").forEach(p => {
+                            panes[p.dataset.agentId] = {
+                                step: p.querySelector(".js-step-num")?.textContent,
+                                cmd: p.querySelector(".js-cmd-box")?.textContent,
+                                out: p.querySelector(".js-out-box")?.textContent,
+                                hasPhaseHook: Boolean(p.querySelector(".js-phase-pill")),
+                                hasRcHook: Boolean(p.querySelector(".js-rc-badge")),
+                            };
+                        });
+                        return {
+                            counter: document.getElementById("frameCounter").textContent,
+                            fill: document.getElementById("scrubberFill").style.width,
+                            chatText: document.getElementById("chatStream").textContent,
+                            panes,
+                        };
+                    })()"""
+                )
+                assert not late_state["counter"].startswith("Frame 1 / ")
+                assert float(late_state["fill"].rstrip("%")) > 50.0
+                assert expected_center_substr in late_state["chatText"]
+
+                changed_cmd_or_out = False
+                for aid, pinfo in late_state["panes"].items():
+                    assert pinfo["hasPhaseHook"], f"Lost .js-phase-pill on {aid} in {expected_mode}"
+                    assert pinfo["hasRcHook"], f"Lost .js-rc-badge on {aid} in {expected_mode}"
+                    assert int(pinfo["step"]) > 0, f"Step stayed 0 on {aid} in {expected_mode}"
+                    assert pinfo["cmd"] and pinfo["cmd"] != "(no command executed)"
+                    prev = frame0_state["panes"].get(aid) or {}
+                    if pinfo["cmd"] != prev.get("cmd") or pinfo["out"] != prev.get("out"):
+                        changed_cmd_or_out = True
+                assert changed_cmd_or_out, f"Pane command/output did not change in {expected_mode}"
+
+                # 3. For n=4 shared_log, verify All 4 + Center updates all 4 panes cleanly.
+                if expected_mode == "shared_log":
+                    all4_state = await eval_js(
+                        """(() => {
+                            document.getElementById("btnToggleN4Layout").click();
+                            const rect = scrubberTrack.getBoundingClientRect();
+                            scrubberTrack.dispatchEvent(new MouseEvent("mousedown", {
+                                clientX: rect.left,
+                                bubbles: true,
+                            }));
+                            window.dispatchEvent(new MouseEvent("mouseup", {bubbles: true}));
+                            document.getElementById("btnNext").click();
+                            scrubberTrack.dispatchEvent(new MouseEvent("mousedown", {
+                                clientX: rect.left + rect.width,
+                                bubbles: true,
+                            }));
+                            window.dispatchEvent(new MouseEvent("mouseup", {bubbles: true}));
+                            const panes = {};
+                            document.querySelectorAll("#mainPanesContainer .pane[data-agent-id]").forEach(p => {
+                                panes[p.dataset.agentId] = {
+                                    step: p.querySelector(".js-step-num")?.textContent,
+                                    cmd: p.querySelector(".js-cmd-box")?.textContent,
+                                    out: p.querySelector(".js-out-box")?.textContent,
+                                    hasPhaseHook: Boolean(p.querySelector(".js-phase-pill")),
+                                    hasRcHook: Boolean(p.querySelector(".js-rc-badge")),
+                                };
+                            });
+                            return panes;
+                        })()"""
+                    )
+                    assert set(all4_state.keys()) == {"agent1", "agent2", "agent3", "agent4"}
+                    for aid, pinfo in all4_state.items():
+                        assert pinfo["hasPhaseHook"] and pinfo["hasRcHook"]
+                        assert int(pinfo["step"]) >= 2
+                        assert pinfo["cmd"] and pinfo["cmd"] != "(no command executed)"
+                        assert pinfo["out"] and pinfo["out"] != "(no output)"
+
+            assert console_errors == [], f"Unexpected browser console errors: {console_errors}"
+            assert page_exceptions == [], f"Unexpected uncaught page exceptions: {page_exceptions}"
+
+    try:
+        asyncio.run(_run_cdp_checks())
+    finally:
+        if chrome_proc.poll() is None:
+            chrome_proc.terminate()
+            try:
+                chrome_proc.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                chrome_proc.kill()
+                chrome_proc.wait(timeout=5)
+        httpd.shutdown()
+        httpd.server_close()
