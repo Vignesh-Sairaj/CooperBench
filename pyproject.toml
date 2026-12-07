@@ -201,7 +201,7 @@ exclude_lines = [
 ]
 
 [tool.uv]
-constraint-dependencies = ["starlette>=1.0.1"]
+constraint-dependencies = ["starlette>=1.0.1", "fsspec>=2026.6"]
 
 [tool.uv.sources]
 openhands-sdk = { path = "src/cooperbench/agents/openhands_agent_sdk/openhands-sdk", editable = true }
