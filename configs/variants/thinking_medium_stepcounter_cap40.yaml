@@ -1,0 +1,12 @@
+# Variant config matching thinking_low_stepcounter_cap40.yaml at medium thinking
+# (default 100 steps, 28K compaction, step_counter=true, $40 per-agent cap).
+agent:
+  cost_limit: 40.0
+  step_counter: true
+
+model:
+  model_kwargs:
+    drop_params: true
+    thinkingConfig:
+      thinkingLevel: medium
+      includeThoughts: true

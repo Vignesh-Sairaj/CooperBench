@@ -1,0 +1,46 @@
+{
+  "run_name": "coop-msa_v2-git-gemini-3-8-flash-flash-med-stepcounter",
+  "setting": "coop",
+  "git_enabled": true,
+  "agent_framework": "mini_swe_agent_v2",
+  "model": "vertex_ai/gemini-3.8-flash",
+  "subset": "flash",
+  "concurrency": 4,
+  "key_slot": 2,
+  "command": "cooperbench run -n coop-msa_v2-git-gemini-3-8-flash-flash-med-stepcounter -s flash -a mini_swe_agent_v2 -m vertex_ai/gemini-3.8-flash --agent-config configs/variants/thinking_medium_stepcounter_cap40.yaml --setting coop -c 4 --backend docker --git",
+  "git_commit": "bf3111807576943973bde6a43a2af986142ef900",
+  "git_dirty": false,
+  "agent_config_path": "configs/variants/thinking_medium_stepcounter_cap40.yaml",
+  "agent_config": "# Variant config matching thinking_low_stepcounter_cap40.yaml at medium thinking\n# (default 100 steps, 28K compaction, step_counter=true, $40 per-agent cap).\nagent:\n  cost_limit: 40.0\n  step_counter: true\n\nmodel:\n  model_kwargs:\n    drop_params: true\n    thinkingConfig:\n      thinkingLevel: medium\n      includeThoughts: true\n",
+  "budgets": {
+    "step_limit": 100,
+    "compaction_token_trigger": 28000,
+    "thinking_level": "medium"
+  },
+  "versions": {
+    "cooperbench": "0.0.29",
+    "litellm": "1.109.1"
+  },
+  "started_at": "2026-12-06T00:12:42.678349",
+  "completed_at": "2026-12-06T04:19:50.370216",
+  "raw_logs": "logs/coop-msa_v2-git-gemini-3-8-flash-flash-med-stepcounter",
+  "headline": {
+    "pairs": 50,
+    "passed": 30,
+    "pass_rate": 0.6,
+    "merge_conflicts": 0,
+    "agents_at_step_limit": 22,
+    "agents_errored": 0,
+    "cost_usd": 54.8535,
+    "cost_per_pair_usd": 1.0971,
+    "wall_minutes": 247.1
+  },
+  "load": {
+    "peak_input_tokens_per_min": 1347566,
+    "median_input_tokens_per_min": 580355,
+    "peak_calls_per_min": 72,
+    "total_retries": 1,
+    "rate_limit_retries": 1,
+    "server_busy_retries": 0
+  }
+}

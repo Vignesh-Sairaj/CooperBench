@@ -1,0 +1,46 @@
+{
+  "run_name": "coop-msa_v2-git-gemini-3-flash-team4_flash-ref-shared-log-intents",
+  "setting": "coop",
+  "git_enabled": true,
+  "agent_framework": "mini_swe_agent_v2",
+  "model": "vertex_ai/gemini-3-flash-preview",
+  "subset": "team4_flash",
+  "concurrency": 3,
+  "key_slot": 1,
+  "command": "cooperbench run -n coop-msa_v2-git-gemini-3-flash-team4_flash-ref-shared-log-intents -s team4_flash -a mini_swe_agent_v2 -m vertex_ai/gemini-3-flash-preview --agent-config configs/variants/shared_log_intents_medium.yaml --setting coop -c 3 --backend docker --git",
+  "git_commit": "a2174cf34c006485fa9c2f8515ed689a95b459f0",
+  "git_dirty": false,
+  "agent_config_path": "configs/variants/shared_log_intents_medium.yaml",
+  "agent_config": "# Variant config based on configs/reference/medium.yaml (500 steps, 128K compaction, medium thinking).\n# Replaces Redis send_message with a mounted append-only shared log (/shared/comms.log) tagged with speech-act intents.\n# Pass via: AGENT_CONFIG=configs/variants/shared_log_intents_medium.yaml RUN_SUFFIX=ref-shared-log-intents tools/run.sh coop flash 4 --git\nagent:\n  cost_limit: 40.0\n  step_limit: 500\n  compaction_token_trigger: 128000\n  step_counter: true\n  shared_log: true\n  shared_log_taxonomy: intents\n\nenvironment:\n  container_timeout: \"10h\"\n\nmodel:\n  model_kwargs:\n    drop_params: true\n    thinkingConfig:\n      thinkingLevel: medium\n      includeThoughts: true\n",
+  "budgets": {
+    "step_limit": 500,
+    "compaction_token_trigger": 128000,
+    "thinking_level": "medium"
+  },
+  "versions": {
+    "cooperbench": "0.0.29",
+    "litellm": "1.109.1"
+  },
+  "started_at": "2026-12-05T00:49:10.029761",
+  "completed_at": "2026-12-05T07:41:22.166600",
+  "raw_logs": "logs/coop-msa_v2-git-gemini-3-flash-team4_flash-ref-shared-log-intents",
+  "headline": {
+    "pairs": 50,
+    "passed": 7,
+    "pass_rate": 0.14,
+    "merge_conflicts": 39,
+    "agents_at_step_limit": 0,
+    "agents_errored": 0,
+    "cost_usd": 116.702,
+    "cost_per_pair_usd": 2.334,
+    "wall_minutes": 412.2
+  },
+  "load": {
+    "peak_input_tokens_per_min": 7747832,
+    "median_input_tokens_per_min": 2626527,
+    "peak_calls_per_min": 162,
+    "total_retries": 79,
+    "rate_limit_retries": 79,
+    "server_busy_retries": 0
+  }
+}

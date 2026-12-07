@@ -1,0 +1,46 @@
+{
+  "run_name": "team4-flash-ref-delm",
+  "setting": "coop",
+  "git_enabled": true,
+  "agent_framework": "delm_msa_v2",
+  "model": "vertex_ai/gemini-3.8-flash",
+  "subset": "team4_flash",
+  "concurrency": 2,
+  "key_slot": 3,
+  "command": "src/delm_cb/cli.py run --subset team4_flash --run-name team4-flash-ref-delm --agent-config configs/reference_medium.yaml --key-slot 3 -c 2 --eval-concurrency 4",
+  "git_commit": "2057c27fab6ff2ef4e7d52e8e8048a9dd3977a02",
+  "git_dirty": true,
+  "agent_config_path": "configs/reference_medium.yaml",
+  "agent_config": "# Reference agent config, thinking level: medium. Matches CooperBench/configs/reference/medium.yaml.\nagent:\n  cost_limit: 40.0\n  step_limit: 500\n  compaction_token_trigger: 128000\n  step_counter: true\n\nenvironment:\n  container_timeout: \"10h\"\n\nmodel:\n  model_kwargs:\n    drop_params: true\n    thinkingConfig:\n      thinkingLevel: medium\n      includeThoughts: true\n",
+  "budgets": {
+    "step_limit": 500,
+    "compaction_token_trigger": 128000,
+    "thinking_level": "medium"
+  },
+  "versions": {
+    "cooperbench": "0.0.29",
+    "litellm": "1.109.1"
+  },
+  "started_at": "2026-12-04T08:51:19.780422",
+  "completed_at": "2026-12-04T09:24:00.647560",
+  "raw_logs": "logs/team4-flash-ref-delm",
+  "headline": {
+    "pairs": 50,
+    "passed": 22,
+    "pass_rate": 0.44,
+    "merge_conflicts": 0,
+    "agents_at_step_limit": 0,
+    "agents_errored": 0,
+    "cost_usd": 282.8352,
+    "cost_per_pair_usd": 5.6567,
+    "wall_minutes": 32.7
+  },
+  "load": {
+    "peak_input_tokens_per_min": 6597904,
+    "median_input_tokens_per_min": 1390550,
+    "peak_calls_per_min": 75,
+    "total_retries": 0,
+    "rate_limit_retries": 0,
+    "server_busy_retries": 0
+  }
+}

@@ -1,0 +1,46 @@
+{
+  "run_name": "coop-msa_v2-git-gemini-3-flash-team4_flash-ref-allow-shared-code",
+  "setting": "coop",
+  "git_enabled": true,
+  "agent_framework": "mini_swe_agent_v2",
+  "model": "vertex_ai/gemini-3-flash-preview",
+  "subset": "team4_flash",
+  "concurrency": 3,
+  "key_slot": 4,
+  "command": "cooperbench run -n coop-msa_v2-git-gemini-3-flash-team4_flash-ref-allow-shared-code -s team4_flash -a mini_swe_agent_v2 -m vertex_ai/gemini-3-flash-preview --agent-config configs/variants/allow_shared_code_medium.yaml --setting coop -c 3 --backend docker --git",
+  "git_commit": "a2174cf34c006485fa9c2f8515ed689a95b459f0",
+  "git_dirty": false,
+  "agent_config_path": "configs/variants/allow_shared_code_medium.yaml",
+  "agent_config": "# Variant config based on configs/reference/medium.yaml (500 steps, 128K compaction, medium thinking).\n# Relaxes strict isolation to permit shared utilities and agreed identical edits on shared lines/signatures.\n# Pass via: AGENT_CONFIG=configs/variants/allow_shared_code_medium.yaml RUN_SUFFIX=ref-allow-shared-code tools/run.sh coop flash 4 --git\nagent:\n  cost_limit: 40.0\n  step_limit: 500\n  compaction_token_trigger: 128000\n  step_counter: true\n  allow_shared_code_prompt: true\n\nenvironment:\n  container_timeout: \"10h\"\n\nmodel:\n  model_kwargs:\n    drop_params: true\n    thinkingConfig:\n      thinkingLevel: medium\n      includeThoughts: true\n",
+  "budgets": {
+    "step_limit": 500,
+    "compaction_token_trigger": 128000,
+    "thinking_level": "medium"
+  },
+  "versions": {
+    "cooperbench": "0.0.29",
+    "litellm": "1.109.1"
+  },
+  "started_at": "2026-12-05T00:00:15.414939",
+  "completed_at": "2026-12-05T03:24:41.622070",
+  "raw_logs": "logs/coop-msa_v2-git-gemini-3-flash-team4_flash-ref-allow-shared-code",
+  "headline": {
+    "pairs": 50,
+    "passed": 8,
+    "pass_rate": 0.16,
+    "merge_conflicts": 31,
+    "agents_at_step_limit": 0,
+    "agents_errored": 0,
+    "cost_usd": 74.8211,
+    "cost_per_pair_usd": 1.4964,
+    "wall_minutes": 204.4
+  },
+  "load": {
+    "peak_input_tokens_per_min": 7208079,
+    "median_input_tokens_per_min": 2481963,
+    "peak_calls_per_min": 213,
+    "total_retries": 95,
+    "rate_limit_retries": 95,
+    "server_busy_retries": 0
+  }
+}
