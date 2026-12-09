@@ -1379,6 +1379,35 @@
       renderStoryModal();
       renderBrowseTable();
 
+      const urlParams = new URLSearchParams(window.location.search);
+      const qStory = urlParams.get("story");
+      const qPair = urlParams.get("pair");
+      const qRun = urlParams.get("run");
+      const qCompare = urlParams.get("compare");
+      const qCompareFlag = urlParams.get("cmp") === "1";
+      window.__PENDING_INITIAL_FRAME__ = urlParams.get("frame");
+      window.__PENDING_INITIAL_STEP__ = urlParams.get("step");
+      if (qStory && storyTraces.length > 0) {
+        const matchedStory = storyTraces.find(s => s && s.id === qStory && s.available);
+        if (matchedStory) {
+          renderPairOptions(false);
+          if (openStoryTrace(matchedStory, qCompareFlag)) {
+            return;
+          }
+        }
+      }
+      if (qPair) {
+        const qIdx = allPairs.findIndex(p => p && p.pair_id === qPair);
+        if (qIdx !== -1) {
+          renderPairOptions(false);
+          pairSelect.selectedIndex = qIdx;
+          const pObj = allPairs[qIdx];
+          const validRun = qRun && pObj.runs && pObj.runs[qRun] ? qRun : null;
+          const validCmp = qCompare && pObj.runs && pObj.runs[qCompare] ? qCompare : null;
+          selectPair(qIdx, validRun, validCmp);
+          return;
+        }
+      }
       if (options.autoOpenFirstStory && storyTraces.length > 0) {
         const firstAvailStory = storyTraces.find(s => s && s.available);
         if (firstAvailStory) {
@@ -1840,6 +1869,9 @@
         const frame = timeline[i];
         if (!frame || !frame.center) continue;
         const center = frame.center;
+        if (center.active_nudge && center.active_nudge.kind === "peer_exited" && Number(frame.timestamp || 0) === 0) {
+          center.active_nudge = null;
+        }
 
         if (Array.isArray(center.messages_delta) && center.messages_delta.length > 0) {
           for (const item of center.messages_delta) {
@@ -1894,7 +1926,39 @@
       expandDelmWaitGroups = false;
       collapseDelmTimeouts = Boolean(replayData.delm && replayData.delm.waits_total > 20);
 
-      currentFrameIndex = 0;
+      let initialFrame = 0;
+      const tl = (replayData && replayData.timeline) || [];
+      const pendingStep = window.__PENDING_INITIAL_STEP__;
+      const pendingFrame = window.__PENDING_INITIAL_FRAME__;
+      window.__PENDING_INITIAL_STEP__ = null;
+      window.__PENDING_INITIAL_FRAME__ = null;
+      if (pendingStep && pendingStep.includes(":")) {
+        const [pAid, pNumStr] = pendingStep.split(":");
+        const pNum = Number(pNumStr);
+        const sIdx = tl.findIndex(f => {
+          const map = getFrameAgentMap(f);
+          return f.kind === "step" && f.agent === pAid && map[pAid] && map[pAid].step === pNum;
+        });
+        if (sIdx !== -1) initialFrame = sIdx;
+      } else if (pendingFrame === "end") {
+        initialFrame = Math.max(0, tl.length - 1);
+      } else if (pendingFrame === "first_msg") {
+        const fm = tl.findIndex(f => f.kind === "msg_sent" || f.kind === "shared_log_post" || f.kind === "delm_event");
+        initialFrame = fm !== -1 ? fm : 0;
+      } else if (pendingFrame !== null && pendingFrame !== undefined && pendingFrame !== "" && !Number.isNaN(Number(pendingFrame))) {
+        initialFrame = Math.max(0, Math.min(tl.length - 1, Number(pendingFrame)));
+      } else {
+        let lastComm = -1;
+        for (let i = tl.length - 1; i >= 0; i -= 1) {
+          const k = tl[i] && tl[i].kind;
+          if (k === "msg_delivered" || k === "msg_sent" || k === "shared_log_post" || k === "delm_event" || k === "storm_event") {
+            lastComm = i;
+            break;
+          }
+        }
+        if (lastComm !== -1) initialFrame = lastComm;
+      }
+      currentFrameIndex = initialFrame;
       renderReplayMeta();
       renderFeatureStrip();
       renderAnomalyBanner();
@@ -1904,7 +1968,7 @@
       buildPanesLayout();
       renderMarkers();
       renderJumpMoments();
-      renderFrame(0);
+      renderFrame(initialFrame);
     }
 
     function getReplayAgentIds() {
@@ -2809,34 +2873,71 @@
 
     function renderChatCenter(sticky, stream, center) {
       const threads = center.threads || [];
-      const openThreads = threads.filter(t => t.status === "open");
-      sticky.innerHTML = `
-        <div class="threads-header">
-          <span>Active Thread Board &amp; Obligations</span>
-          <span class="tag ${openThreads.length > 0 ? "highlight" : "success"}">${openThreads.length} Open</span>
-        </div>
-        <div id="threadsListInner" style="display:flex; flex-direction:column; gap:4px;"></div>
-      `;
-      const listEl = sticky.querySelector("#threadsListInner");
-      if (threads.length === 0) {
-        listEl.innerHTML = `<div style="color:var(--text-muted); font-size:11px; font-style:italic;">No active conversation threads.</div>`;
+      const flags = (replayData && replayData.config_flags) || {};
+      const hasThreading = Boolean(flags.message_threading);
+      const msgs = (center.messages || []).map(m => (m.content !== undefined ? m : { ...(messagesById[m.id] || {}), ...m }));
+      const totalMsgs = (replayData && Array.isArray(replayData.messages) && replayData.messages.length) || msgs.length;
+      if (hasThreading) {
+        const openThreads = threads.filter(t => t.status === "open");
+        sticky.innerHTML = `
+          <div class="threads-header">
+            <span>Active Thread Board &amp; Obligations</span>
+            <span class="tag ${openThreads.length > 0 ? "highlight" : "success"}">${openThreads.length} Open</span>
+          </div>
+          <div id="threadsListInner" style="display:flex; flex-direction:column; gap:4px;"></div>
+        `;
+        const listEl = sticky.querySelector("#threadsListInner");
+        if (threads.length === 0) {
+          listEl.innerHTML = `<div style="color:var(--text-muted); font-size:11px; font-style:italic;">No active conversation threads.</div>`;
+        } else {
+          threads.forEach(t => {
+            const row = document.createElement("div");
+            row.className = "thread-row";
+            row.innerHTML = `
+              <span class="thread-id">${escapeHtml(t.thread_id)}</span>
+              <span class="thread-status-badge thread-status-${escapeHtml(t.status)}">${escapeHtml(t.status)}</span>
+              <span style="flex:1; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">
+                <b>${escapeHtml(t.last_sender)}:</b> "${escapeHtml(t.last_summary)}"
+              </span>
+            `;
+            listEl.appendChild(row);
+          });
+        }
       } else {
-        threads.forEach(t => {
-          const row = document.createElement("div");
-          row.className = "thread-row";
-          row.innerHTML = `
-            <span class="thread-id">${escapeHtml(t.thread_id)}</span>
-            <span class="thread-status-badge thread-status-${escapeHtml(t.status)}">${escapeHtml(t.status)}</span>
-            <span style="flex:1; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">
-              <b>${escapeHtml(t.last_sender)}:</b> "${escapeHtml(t.last_summary)}"
-            </span>
-          `;
-          listEl.appendChild(row);
+        const ivLabel = getRunInterventionLabel((replayData && replayData.run_name) || "", replayData);
+        let subtitle = "Free-form send_message injected directly into peer bash observations";
+        if (flags.message_intents) {
+          subtitle = "Structured send_message requiring speech-act tags (Proposal / Request / Response / ACK / FYI)";
+        } else if (flags.allow_shared_code_prompt && flags.announce_task_prompt) {
+          subtitle = "Push Chat with Early Task Announcement + Shared-Code Co-Ownership";
+        } else if (flags.allow_shared_code_prompt) {
+          subtitle = "Push Chat allowing agreed identical edits on shared lines across branches";
+        } else if (flags.announce_task_prompt) {
+          subtitle = "Push Chat prompting upfront target-file and signature announcement";
+        }
+        const intentCounts = {};
+        let waitCount = 0;
+        msgs.forEach(m => {
+          if (m.intent) intentCounts[m.intent] = (intentCounts[m.intent] || 0) + 1;
+          if (m.wait) waitCount += 1;
         });
+        const intentChips = Object.entries(intentCounts)
+          .map(([k, v]) => `<span class="intent-badge intent-${escapeHtml(k)}">${escapeHtml(k)} ${v}</span>`)
+          .join("");
+        sticky.innerHTML = `
+          <div class="threads-header">
+            <span>Push Chat &middot; ${escapeHtml(ivLabel)}</span>
+            <div style="display:flex; align-items:center; gap:6px; text-transform:none;">
+              <span class="tag highlight">${msgs.length} / ${totalMsgs} msgs sent</span>
+              ${waitCount > 0 ? `<span class="tag warning">${waitCount} --wait</span>` : ""}
+            </div>
+          </div>
+          <div style="font-size:11px; color:var(--text-muted);">${escapeHtml(subtitle)}</div>
+          ${intentChips ? `<div style="display:flex; align-items:center; flex-wrap:wrap; gap:5px; margin-top:4px; font-size:11px;"><span style="color:var(--text-muted); font-size:10.5px;">INTENTS:</span>${intentChips}</div>` : ""}
+        `;
       }
 
       stream.innerHTML = "";
-      const msgs = (center.messages || []).map(m => (m.content !== undefined ? m : { ...(messagesById[m.id] || {}), ...m }));
       if (msgs.length === 0) {
         stream.innerHTML = `<div style="color:var(--text-muted); text-align:center; padding:20px; font-style:italic;">No messages sent yet at this point in the timeline.</div>`;
       } else {
@@ -3422,6 +3523,7 @@
 
       const mode = replayData.channel_mode || "chat";
       const pills = [];
+      pills.push(["start", "Start"]);
       if (mode === "shared_log") {
         pills.push(["first_post", "First Post"], ["next_log_read", "Next Log Read"]);
       } else if (mode === "delm") {
@@ -3429,7 +3531,7 @@
       } else if (mode === "storm") {
         pills.push(["next_rollback", "Next Rollback / Reject"], ["first_msg", "First Message"]);
       } else if (mode !== "solo") {
-        pills.push(["first_msg", "First Message"], ["held", "Held Buffer"], ["flush", "Flush Boundary"]);
+        pills.push(["first_msg", "First Message"], ["last_msg", "All Messages"], ["held", "Held Buffer"], ["flush", "Flush Boundary"]);
       }
       pills.push(["compaction", "Compaction"], ["submit", "Submission"]);
 
@@ -3453,7 +3555,16 @@
       const tl = replayData.timeline;
       let targetIdx = -1;
 
-      if (momentType === "first_msg") {
+      if (momentType === "start") {
+        targetIdx = 0;
+      } else if (momentType === "last_msg") {
+        for (let i = tl.length - 1; i >= 0; i -= 1) {
+          if (tl[i].kind === "msg_delivered" || tl[i].kind === "msg_sent" || tl[i].kind === "shared_log_post") {
+            targetIdx = i;
+            break;
+          }
+        }
+      } else if (momentType === "first_msg") {
         targetIdx = tl.findIndex(f => f.kind === "msg_sent");
       } else if (momentType === "first_post") {
         targetIdx = tl.findIndex(f => f.kind === "shared_log_post");

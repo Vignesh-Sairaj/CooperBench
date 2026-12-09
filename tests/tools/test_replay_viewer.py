@@ -2713,8 +2713,50 @@ def test_static_site_browser_scrubbing_updates_panes_across_modes(tmp_path: Path
                     await asyncio.sleep(0.1)
                 assert loaded, f"Replay for {repo_name} ({expected_mode}) failed to load"
 
+                initial_state = await eval_js(
+                    """(() => {
+                        const panes = {};
+                        document.querySelectorAll("#mainPanesContainer .pane[data-agent-id]").forEach(p => {
+                            panes[p.dataset.agentId] = {
+                                step: p.querySelector(".js-step-num")?.textContent,
+                                cmd: p.querySelector(".js-cmd-box")?.textContent,
+                                out: p.querySelector(".js-out-box")?.textContent,
+                                hasPhaseHook: Boolean(p.querySelector(".js-phase-pill")),
+                                hasRcHook: Boolean(p.querySelector(".js-rc-badge")),
+                            };
+                        });
+                        return {
+                            counter: document.getElementById("frameCounter").textContent,
+                            stickyText: document.getElementById("centerStickyHeader")?.textContent || "",
+                            chatText: document.getElementById("chatStream")?.textContent || "",
+                            panes,
+                        };
+                    })()"""
+                )
+                assert expected_center_substr in initial_state["chatText"]
+                if expected_mode == "chat":
+                    assert "Active Thread Board" in initial_state["stickyText"]
+                    non_threaded_sticky = await eval_js(
+                        """(() => {
+                            const prev = replayData.config_flags.message_threading;
+                            replayData.config_flags.message_threading = false;
+                            renderFrame(currentFrameIndex);
+                            const txt = document.getElementById("centerStickyHeader")?.textContent || "";
+                            replayData.config_flags.message_threading = prev;
+                            renderFrame(currentFrameIndex);
+                            return txt;
+                        })()"""
+                    )
+                    assert "Active Thread Board" not in non_threaded_sticky
+                    assert "Push Chat" in non_threaded_sticky
+                assert all(info["hasPhaseHook"] and info["hasRcHook"] for info in initial_state["panes"].values()), (
+                    f"Missing js hook on initial frame for {expected_mode}"
+                )
+
+                # Reset to Frame 0 via the Start jump pill, then verify Frame 1 -> btnNext x2 -> Frame 3.
                 frame0_state = await eval_js(
                     """(() => {
+                        jumpTo("start");
                         const panes = {};
                         document.querySelectorAll("#mainPanesContainer .pane[data-agent-id]").forEach(p => {
                             panes[p.dataset.agentId] = {
@@ -2865,3 +2907,59 @@ def test_static_site_browser_scrubbing_updates_panes_across_modes(tmp_path: Path
                 chrome_proc.wait(timeout=5)
         httpd.shutdown()
         httpd.server_close()
+
+
+def test_zero_timestamp_peer_exited_nudge_does_not_sort_before_step1() -> None:
+    """Injected user peer_exited notices without timestamps must inherit step timestamps."""
+    from tools.replay_viewer.compiler import _build_chronological_timeline_multi
+
+    messages = [
+        {"role": "system", "content": "sys"},
+        {"role": "user", "content": "task"},
+        {
+            "role": "assistant",
+            "content": "step 1",
+            "extra": {
+                "actions": [{"command": "ls"}],
+                "response": {"id": "r1", "usage": {"prompt_tokens": 10, "completion_tokens": 5}},
+                "timestamp": 1000.0,
+                "cost": 0.01,
+            },
+        },
+        {"role": "tool", "content": "ok", "extra": {"returncode": 0}},
+        {
+            "role": "assistant",
+            "content": "step 2",
+            "extra": {
+                "actions": [{"command": "pytest"}],
+                "response": {"id": "r2", "usage": {"prompt_tokens": 20, "completion_tokens": 5}},
+                "timestamp": 1010.0,
+                "cost": 0.02,
+            },
+        },
+        {"role": "tool", "content": "passed", "extra": {"returncode": 0}},
+        {
+            "role": "user",
+            "content": "[agent2 has completed their work and exited] They will not read or answer further messages.",
+        },
+    ]
+    steps, nudges = _extract_agent_steps(messages, "agent1")
+    assert len(steps) == 2
+    assert len(nudges) == 1
+    assert nudges[0].kind == "peer_exited"
+    assert nudges[0].timestamp > 1010.0
+
+    timeline = _build_chronological_timeline_multi(
+        agent_ids=["agent1"],
+        steps_by_agent={"agent1": steps},
+        messages=[],
+        compactions_by_agent={"agent1": []},
+        nudges_by_agent={"agent1": nudges},
+        shared_log_data=None,
+        delm_data=None,
+        storm_data=None,
+    )
+    assert timeline[0]["kind"] == "step"
+    assert timeline[0]["center"]["active_nudge"] is None
+    assert timeline[-1]["kind"] == "nudge"
+    assert timeline[-1]["center"]["active_nudge"]["kind"] == "peer_exited"

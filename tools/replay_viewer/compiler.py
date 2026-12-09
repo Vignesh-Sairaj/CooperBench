@@ -1656,7 +1656,12 @@ def _extract_agent_steps(
         content = str(msg.get("content") or "")
 
         if role == "user":
-            nudge = _parse_nudge(content, agent_id, step_num, float((msg.get("extra") or {}).get("timestamp") or 0.0))
+            raw_ts = float((msg.get("extra") or {}).get("timestamp") or 0.0)
+            if raw_ts <= 0.0 and steps:
+                last_pos_ts = max((s.timestamp for s in steps if s.timestamp > 0.0), default=0.0)
+                if last_pos_ts > 0.0:
+                    raw_ts = last_pos_ts + 0.01
+            nudge = _parse_nudge(content, agent_id, step_num, raw_ts)
             if nudge:
                 nudges.append(nudge)
             else:
