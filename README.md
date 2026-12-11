@@ -1,3 +1,103 @@
+# CS 329Z Final Project: Revisiting CooperBench
+
+This repository holds the code and exported results for our CS 329Z final report, *Revisiting CooperBench: Evaluating Coordination Protocols Across Team Size and Model Capability*. It is a fork of [CooperBench](https://github.com/cooperbench/CooperBench); the original README follows further down. The fork leaves the benchmark's behavior unchanged by default and adds, as optional settings, larger step and context limits with a step counter, groups of four agents, and five coordination protocols (Intent Tags, Early Task Announcement, Shared-Code Co-Ownership, Combined Prompts, and Append-Only Shared Log).
+
+| To do this | Go to |
+| :--- | :--- |
+| Run and grade one task (under 10 minutes of run time, under \$1 of Gemini usage) | [Quick start](#quick-start-run-and-grade-one-task) below |
+| Rerun any experiment in the report, or look up its exported result | [`notes/reproduce.md`](notes/reproduce.md) |
+| Read about the settings, the protocols, and every run | [`notes/index.md`](notes/index.md) |
+| Watch recorded runs in a browser with no setup | [Replay viewer](#replay-viewer) below |
+
+## Quick Start: Run and Grade One Task
+
+This runs one task the way the report does. Two agents each implement one feature on the same commit of the Jinja repository. Each works in its own container, they coordinate through messages and a shared git remote, and the grader merges their branches and runs each feature's hidden tests.
+
+**You need** Linux on x86-64 with Docker that runs without `sudo`, [uv](https://docs.astral.sh/uv/) (it installs a suitable Python), about 1 GB of free disk, and either a Gemini API key or a Google Cloud project with Vertex AI enabled.
+
+1. **Install.** Clone this repository, then run in its root:
+
+   ```bash
+   uv sync --frozen
+   ```
+
+2. **Start Redis.** Agents exchange messages through it.
+
+   ```bash
+   docker run -d --name cooperbench-redis -p 6379:6379 redis:7
+   ```
+
+3. **Add your credentials** to a file named `.env` in the repository root. The file is gitignored and is read automatically. Pick one option:
+
+   | Option | Put in `.env` | Model name to use below |
+   | :--- | :--- | :--- |
+   | Gemini API key (quickest to set up) | `GEMINI_API_KEY=<your key>` | `gemini/gemini-3.8-flash` |
+   | Vertex AI (what the report used) | `VERTEXAI_PROJECT=<your project ID>` and `VERTEXAI_LOCATION=global`, after running `gcloud auth application-default login` once ([details](notes/workflow.md#one-time-setup)) | `vertex_ai/gemini-3.8-flash` |
+
+4. **Pull the task image** (643 MB), so the run does not wait on the download.
+
+   ```bash
+   docker pull akhatua/cooperbench-pallets-jinja:task1621
+   ```
+
+5. **Run two cooperating agents** on features 3 and 5 of task 1621, with the report's reference settings. This is the protocol the report calls Coop (Chat Base).
+
+   ```bash
+   uv run --frozen cooperbench run -n quickstart-coop \
+     -r pallets_jinja_task -t 1621 -f 3,5 \
+     -a mini_swe_agent_v2 -m gemini/gemini-3.8-flash \
+     --agent-config configs/reference/medium.yaml \
+     --setting coop --git --backend docker
+   ```
+
+   Grading runs automatically at the end. After some startup logging, the run prints one line per agent and then the outcome:
+
+   ```text
+     agent     feature    status        cost    steps    lines
+     agent1    3          Submitted    $0.11       28       39
+     agent2    5          Submitted    $0.26       48      115
+
+   runs:  1 completed
+   evals: 1 evaluated, 1 passed (100.0%)
+   cost:  $0.37
+   time:  2m 57s (agent: 2m 42s)
+
+   logs: logs/quickstart-coop/coop
+   ```
+
+   Steps, cost, and time differ from run to run. This run took us 3 minutes and \$0.37 with a Gemini API key, and 8 minutes and \$0.54 on Vertex AI. The pair passed in all 20 of our exported cooperative runs with these settings.
+
+6. **Look at what happened.** The run folder is `logs/quickstart-coop/coop/pallets_jinja_task/1621/f3_f5/`:
+
+   | File | What it shows |
+   | :--- | :--- |
+   | `eval.json` | The grade: whether the two branches merged (`"status": "clean"`) and whether each feature's hidden tests passed (`"both_passed": true`). |
+   | `conversation.json` | The messages the two agents sent each other. |
+   | `agent3.patch`, `agent5.patch` | The code each agent submitted. |
+   | `agent3_traj.json`, `agent5_traj.json` | Every command each agent ran and what it saw. |
+
+7. **Try a protocol from the report.** Swap the agent config and pick a new run name. With Append-Only Shared Log, the agents post to one shared log file instead of messaging each other:
+
+   ```bash
+   uv run --frozen cooperbench run -n quickstart-shared-log \
+     -r pallets_jinja_task -t 1621 -f 3,5 \
+     -a mini_swe_agent_v2 -m gemini/gemini-3.8-flash \
+     --agent-config configs/variants/shared_log_intents_medium.yaml \
+     --setting coop --git --backend docker
+   ```
+
+   The log they wrote is saved as `shared_log/public/comms.log` in the run folder. The other protocols, the four-agent runs, and the full task sets are in [`notes/reproduce.md`](notes/reproduce.md).
+
+8. **Compare with one agent (Solo).** Replace `--setting coop --git` with `--setting solo` and pick a new run name. Use Vertex AI for this run. With a Gemini API key, the Solo agent ended without opening its pull request in both of our test runs, so nothing was graded and the task failed (`lines 0` in the output); the same run passed on Vertex AI. The two endpoints do not behave the same, and every run in the report used Vertex AI.
+
+**If something fails**
+
+- `permission denied` on `docker.sock`: add your user to the `docker` group and log in again.
+- `The container name "/cooperbench-redis" is already in use`: Redis is already set up. Run `docker start cooperbench-redis`.
+- A run is skipped because results already exist: add `--force`, or pick a new name with `-n`.
+
+## Replay Viewer
+
 > ### CS329Z Midpoint Prototype — 3-Pane Coordination Replay Viewer & Harness Setup
 >
 > - **Zero-setup interactive showcase (no Python, Docker, or local `logs/` needed):** Clone this repository and open [`demos/midpoint_showcase.html`](demos/midpoint_showcase.html) locally in any modern browser *(GitHub's web code viewer displays raw HTML source rather than rendering `.html` files)*. Use the **`TASK PAIR:`** dropdown and **`COMPARE RUNS:`** buttons to switch across model/budget regimes, scrub frames (`0..T-1`), inspect buffered inboxes and pinned threads, and compare `Final Patch` diffs.
